@@ -21,6 +21,7 @@ final class NotchPanelController {
     private let agentHooks: AgentHookStore
     private let mirror: CameraMirrorStore
     private let terminal: TerminalSession
+    private let usage: UsageStore
     private var dwellTask: Task<Void, Never>?
     private var shrinkTask: Task<Void, Never>?
     private var collapseTask: Task<Void, Never>?
@@ -32,6 +33,17 @@ final class NotchPanelController {
     private var pinnedModule: NotchModule?
     /// Where the pointer is now (global coordinates). Replaceable so tests can drive the state machine.
     var pointerLocation: () -> CGPoint = { NSEvent.mouseLocation }
+    /// Set after the notch closed for a Space switch / Mission Control: the pointer may still be over
+    /// the notch, but it only opens again once the pointer has left and come back (a fresh hover).
+    private(set) var requiresFreshHover = false
+    /// Mission Control is on screen: hovering the top edge there must not open the notch.
+    var isMissionControlActive = false
+    /// A dropdown menu from the open notch is showing (permission modes, audio output, session picker…).
+    /// Its items hang below the notch, so moving onto them must not count as leaving.
+    private(set) var isMenuOpen = false
+    /// After a dropdown closes the pointer is usually still where its items were (outside the notch):
+    /// pointer-exit collapse waits until the pointer has come back inside once. A click outside still closes.
+    private(set) var holdsUntilPointerReturns = false
 
 
     init(screen: NSScreen, displayID: CGDirectDisplayID, services: AppServices) {
@@ -44,6 +56,7 @@ final class NotchPanelController {
         self.agentHooks = services.agentHooks
         self.mirror = services.mirror
         self.terminal = services.terminal
+        self.usage = services.usage
 
         let geometry = screen.notchGeometry(preset: settings.sizePreset)
         model = NotchViewModel(
@@ -80,7 +93,7 @@ final class NotchPanelController {
         // Switching to / from the AI Chat tab changes the expanded height.
         observeContinuously({ [weak self] in
             guard let self else { return "" }
-            return "\(String(describing: self.model.selectedModule))|\(self.settings.enabledModules.map(\.rawValue))|\(self.license.isUnlocked)|\(self.agentHooks.pending.isEmpty)|\(self.model.fittedBodyHeights)"
+            return "\(String(describing: self.model.selectedModule))|\(self.settings.enabledModules.map(\.rawValue))|\(self.license.isUnlocked)|\(self.agentHooks.pending.isEmpty)|\(self.model.fittedBodyHeights)|\(self.layoutOptions)"
         }) { [weak self] _ in
             self?.syncPanelFrame()
         }
@@ -110,8 +123,25 @@ final class NotchPanelController {
         .forModule(
             activeModule,
             hasPendingApproval: !agentHooks.pending.isEmpty,
-            fittedHeight: activeModule.flatMap { model.fittedBodyHeights[$0] }
+            fittedHeight: activeModule.flatMap { model.fittedBodyHeights[$0] },
+            options: layoutOptions
         )
+    }
+
+    private var layoutOptions: ExpandedLayout.Options {
+        ExpandedLayout.Options(
+            agentStyle: settings.agentDisplayStyle,
+            calendarShowsMonth: settings.calendarLayout == .agendaWithMonth,
+            approvalNeedsRoom: agentHooks.current?.preview.needsRoom ?? false
+        )
+    }
+
+    /// A coding agent is waiting for an answer: the open notch stays open (clicks elsewhere, the pointer
+    /// leaving, Space switches, Mission Control and screen changes don't close it) until the request is
+    /// answered, handed back or withdrawn. Esc (deny) and the toggle shortcut still close it.
+    var holdsOpenForApproval: Bool {
+        model.state == .expanded && !agentHooks.pending.isEmpty && license.isUnlocked
+            && settings.enabledModules.contains(.agentHooks)
     }
 
     private var expandedZone: CGRect { model.geometry.interactionZone(for: .expanded, layout: layout) }
@@ -161,7 +191,13 @@ final class NotchPanelController {
         let geometry = model.geometry
         switch model.state {
         case .collapsed:
-            if geometry.interactionZone(for: .collapsed, wing: wing).contains(point) {
+            let inside = geometry.interactionZone(for: .collapsed, wing: wing).contains(point)
+            if requiresFreshHover {
+                // Opens again only after the pointer has left the notch once.
+                if !inside { requiresFreshHover = false }
+                return
+            }
+            if inside, !isMissionControlActive {
                 beginHoverIntent()
             }
         case .peek:
@@ -170,6 +206,7 @@ final class NotchPanelController {
             }
         case .expanded:
             if expandedZone.contains(point) {
+                holdsUntilPointerReturns = false
                 cancelPendingCollapse()
             } else {
                 schedulePendingCollapse()
@@ -178,8 +215,34 @@ final class NotchPanelController {
     }
 
     func handleMouseDown(at point: CGPoint) {
-        guard model.state == .expanded, !expandedZone.contains(point) else { return }
+        guard model.state == .expanded, !expandedZone.contains(point), !holdsOpenForApproval, !isMenuOpen else { return }
         transition(to: .collapsed)
+    }
+
+    /// A menu opened or closed in NotchDeck (NSMenu tracking). Only matters while this notch is open.
+    func menuTrackingChanged(isOpen: Bool) {
+        guard model.state == .expanded else {
+            isMenuOpen = false
+            return
+        }
+        isMenuOpen = isOpen
+        if isOpen {
+            cancelPendingCollapse()
+        } else if !expandedZone.contains(pointerLocation()) {
+            holdsUntilPointerReturns = true
+        }
+    }
+
+    /// The user switched Spaces / full-screen apps or opened Mission Control: close (unless a request is
+    /// waiting) and stay closed until the pointer hovers the notch again.
+    func collapseForWorkspaceChange() {
+        dwellTask?.cancel()
+        dwellTask = nil
+        guard !holdsOpenForApproval else { return }
+        if model.state != .collapsed {
+            transition(to: .collapsed)
+        }
+        requiresFreshHover = true
     }
 
     // MARK: Explicit control
@@ -197,6 +260,8 @@ final class NotchPanelController {
     /// A tab click: leaving the tab a shortcut pinned open makes the notch collapse on pointer exit again.
     private func userSelected(_ module: NotchModule) {
         if module == .commandRunner { focusTerminalSoon() }
+        // Usage is re-read only when its tab is clicked (not on every open), to keep CPU use down.
+        if module == .usage { Task { await usage.refresh() } }
         if isPinnedOpen, let pinnedModule, pinnedModule != module {
             isPinnedOpen = false
             self.pinnedModule = nil
@@ -257,15 +322,14 @@ final class NotchPanelController {
         }
     }
 
-    /// Shows the approval card and gives it keyboard focus so Esc / ⌘↩ work right away.
-    /// The panel is non-activating: the frontmost app stays frontmost, and focus returns to it
-    /// when the notch collapses after the last answer.
+    /// Shows the approval card. It doesn't take keyboard focus: while a card is on screen, Esc / ⌘↩ / ⌘⇧↩
+    /// are system-wide shortcuts (ShortcutManager), so you keep typing in your app and the notch never
+    /// has to hand focus back (that hand-back hid and re-showed the window, which made the collapse
+    /// after answering stutter).
     func presentApproval() {
+        requiresFreshHover = false
         expandPinned(showing: .agentHooks)
-        panel.allowsKeyFocus = true
-        panel.makeKey()
-        Logger(subsystem: "com.notchdeck.NotchDeck", category: "AgentHooks")
-            .notice("Approval card shown; keyboard focus: \(self.panel.isKeyWindow ? "notch" : "elsewhere", privacy: .public)")
+        Logger(subsystem: "com.notchdeck.NotchDeck", category: "AgentHooks").notice("Approval card shown")
     }
 
     /// True when this panel is showing an approval card (key routing checks this).
@@ -276,6 +340,14 @@ final class NotchPanelController {
     func collapse(ifShowing module: NotchModule) {
         guard model.state == .expanded, activeModule == module else { return }
         transition(to: .collapsed)
+    }
+
+    /// The last waiting request was answered (here, by shortcut, or in the agent itself): close, and
+    /// don't spring back open under a pointer that's still on the notch.
+    func collapseAfterApprovalAnswered() {
+        guard model.state == .expanded, activeModule == .agentHooks else { return }
+        transition(to: .collapsed)
+        requiresFreshHover = true
     }
 
     /// The AI Chat shortcut: opens the chat, or, if the chat is already open, tucks it back
@@ -333,6 +405,10 @@ final class NotchPanelController {
         if newState != .expanded {
             isPinnedOpen = false
             pinnedModule = nil
+            isMenuOpen = false
+            holdsUntilPointerReturns = false
+        } else {
+            requiresFreshHover = false
         }
         guard newState != model.state else { return }
 
@@ -388,18 +464,22 @@ final class NotchPanelController {
     /// still be printing): it closes on a click outside or the toggle shortcut instead.
     var isEditingDraft: Bool {
         if panel.firstResponder is NotchTerminalView { return true }
+        // Stickies save as you type, so a note being edited doesn't hold the notch open.
+        if activeModule == .stickies { return false }
         guard let editor = panel.firstResponder as? NSTextView else { return false }
         return !editor.string.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
     }
 
     private func schedulePendingCollapse() {
-        guard collapseTask == nil, !isPinnedOpen, !isEditingDraft, settings.autoCollapse == .pointerExit else { return }
+        guard collapseTask == nil, !isPinnedOpen, !isEditingDraft, !holdsOpenForApproval, !isMenuOpen,
+              !holdsUntilPointerReturns, settings.autoCollapse == .pointerExit else { return }
         collapseTask = Task { [weak self] in
             // The user's hover close delay (Settings → General); returning inside cancels it.
             try? await Task.sleep(for: .milliseconds(self?.settings.hoverCloseDelayMilliseconds ?? SettingsStore.defaultHoverCloseDelay))
             guard !Task.isCancelled, let self else { return }
             self.collapseTask = nil
-            if !self.expandedZone.contains(self.pointerLocation()), !self.isPinnedOpen, !self.isEditingDraft {
+            if !self.expandedZone.contains(self.pointerLocation()), !self.isPinnedOpen, !self.isEditingDraft,
+               !self.holdsOpenForApproval, !self.isMenuOpen, !self.holdsUntilPointerReturns {
                 self.transition(to: .collapsed)
             }
         }

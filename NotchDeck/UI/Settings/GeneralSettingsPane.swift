@@ -105,6 +105,7 @@ struct GeneralSettingsPane: View {
                 .help(settings.autoCollapse == .pointerExit
                       ? "How long the pointer can be outside the open notch before it closes. Coming back within this time keeps it open."
                       : "Only used when Collapse automatically is set to “When the pointer leaves”.")
+                MissionControlRow()
             }
 
             Section {
@@ -138,5 +139,32 @@ struct TrialBadge: View {
             .padding(.vertical, 4)
             .foregroundStyle(isExpired ? Color.orange : Color.secondary)
             .background((isExpired ? Color.orange : Color.secondary).opacity(0.12), in: Capsule())
+    }
+}
+
+/// Switching Spaces always closes the open notch; noticing Mission Control needs Accessibility permission.
+private struct MissionControlRow: View {
+    @State private var canDetect = WorkspaceTransitionMonitor.canDetectMissionControl
+
+    var body: some View {
+        LabeledContent("Mission Control") {
+            if canDetect {
+                Label("Closes the notch", systemImage: "checkmark.circle.fill")
+                    .foregroundStyle(.secondary)
+            } else {
+                Button("Allow Accessibility…") {
+                    WorkspaceTransitionMonitor.requestAccessibilityPermission()
+                }
+            }
+        }
+        .help("""
+        The open notch closes when you switch Spaces or full-screen apps, and stays closed until you hover it again. \
+        To also close it for Mission Control, NotchDeck needs Accessibility permission (it only listens for Mission Control opening). \
+        A waiting agent request stays open either way.
+        """)
+        .onAppear { canDetect = WorkspaceTransitionMonitor.canDetectMissionControl }
+        .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
+            canDetect = WorkspaceTransitionMonitor.canDetectMissionControl
+        }
     }
 }

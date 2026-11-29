@@ -44,6 +44,7 @@ struct AppServices {
     let usage: UsageStore
     let lyrics: LyricsStore
     let terminal: TerminalSession
+    let stickies: StickiesStore
 }
 
 extension View {
@@ -71,6 +72,7 @@ extension View {
             .environment(services.usage)
             .environment(services.lyrics)
             .environment(services.terminal)
+            .environment(services.stickies)
             .environment(\.settingsOpener, services.settingsOpener)
     }
 }
@@ -98,7 +100,8 @@ final class DependencyContainer {
         let calendar = CalendarStore(settings: settings)
         let apiKeys = APIKeyStore(store: store)
         let catalog = ModelCatalog(settings: settings, apiKeys: apiKeys)
-        let agentHooks = AgentHookStore(settings: settings)
+        // Unit tests never touch the real ~/.claude / ~/.codex configs or the status-line script.
+        let agentHooks = Self.isRunningTests ? Self.sandboxedAgentHooks(settings: settings) : AgentHookStore(settings: settings)
         let toasts = NotchToastCenter()
         let pomodoro = PomodoroTimer(settings: settings, toasts: toasts, defaults: defaults)
         services = AppServices(
@@ -128,7 +131,8 @@ final class DependencyContainer {
             mirror: CameraMirrorStore(),
             usage: UsageStore(settings: settings),
             lyrics: LyricsStore(settings: settings, media: nowPlaying),
-            terminal: TerminalSession()
+            terminal: TerminalSession(),
+            stickies: StickiesStore()
         )
         windowController = NotchWindowController(services: services)
     }
@@ -146,16 +150,14 @@ final class DependencyContainer {
         services.chat.onShowChat = { [weak self] in self?.windowController.focusChat() }
         services.chat.onHideNotch = { [weak self] in self?.windowController.collapseAll() }
         services.agentHooks.onApprovalNeeded = { [weak self] in self?.windowController.showAgentApproval() }
-        services.agentHooks.onQueueEmptied = { [weak self] in self?.windowController.collapse(ifShowing: .agentHooks) }
+        services.agentHooks.onQueueEmptied = { [weak self] in self?.windowController.collapseAfterApprovalAnswered() }
         services.chat.onUsage = { [weak self] model, provider, tokens in
             self?.services.usage.recordChat(model: model, provider: provider, tokens: tokens)
         }
-        // A finished Claude Code / Codex task wrote new usage to its log.
+        // Claude Code's status line pushes live plan usage (cheap: no log scanning). Token totals are
+        // re-read only when the Usage tab is clicked, not after every finished task.
         services.agentHooks.onStatusLine = { [weak self] json in
             self?.services.usage.updateClaudeStatusLine(json)
-        }
-        services.agentHooks.onTaskFinished = { [weak self] in
-            Task { await self?.services.usage.refresh() }
         }
 
         // Lyrics follow the playing track (and the setting).
@@ -199,12 +201,25 @@ final class DependencyContainer {
             Task { await services.calendar.requestAccess() }
         }
 
-        let shortcuts = ShortcutManager { [weak self] action in self?.perform(action) }
+        let shortcuts = ShortcutManager(perform: { [weak self] action in
+            self?.perform(action)
+        }, approvalKey: { [weak self] action in
+            guard let self, self.windowController.isShowingApprovalCard else { return }
+            self.services.agentHooks.perform(action)
+        })
         shortcuts.register()
         shortcutManager = shortcuts
+        // While an approval card is on screen, ⌘↩ / ⌘⇧↩ work even when another app has the keyboard
+        // (e.g. after clicking back into the terminal).
+        observeContinuously({ [weak self] in
+            self?.windowController.isShowingApprovalCard ?? false
+        }) { [weak self] showing in
+            self?.shortcutManager?.setApprovalKeysActive(showing)
+        }
     }
 
     func stop() {
+        services.stickies.flush()
         windowController.stop()
         services.licenseManager.stop()
         if settings.permissionsPerSession {
@@ -259,6 +274,15 @@ final class DependencyContainer {
             guard isUsable(.mirror) else { return }
             windowController.toggleModule(.mirror)
         }
+    }
+
+    private static func sandboxedAgentHooks(settings: SettingsStore) -> AgentHookStore {
+        let dir = FileManager.default.temporaryDirectory.appending(path: "NotchDeckTestAgents-\(UUID().uuidString)", directoryHint: .isDirectory)
+        return AgentHookStore(
+            settings: settings,
+            configURLs: [.claudeCode: dir.appending(path: "claude/settings.json"), .codex: dir.appending(path: "codex/hooks.json")],
+            statusLineScriptURL: dir.appending(path: ClaudeStatusLineInstaller.scriptName)
+        )
     }
 
     /// True when the app is hosting a unit-test bundle; UI startup is skipped then.

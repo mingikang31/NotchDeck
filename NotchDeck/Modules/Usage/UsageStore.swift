@@ -122,7 +122,11 @@ actor UsageScanner {
 }
 
 /// Token usage and estimated cost across AI Chat, Claude Code and Codex, plus plan limits and
-/// configured MCP servers. Logs are read only while a view showing usage is on screen.
+/// configured MCP servers.
+///
+/// To keep CPU use down the logs are read only when asked: clicking the Usage tab, its refresh button,
+/// or the first time a view shows usage. Claude Code's live plan numbers arrive on their own (pushed by
+/// the status line after each response; no scanning) and are kept across launches.
 @Observable
 final class UsageStore {
     enum Range: String, CaseIterable, Identifiable {
@@ -174,7 +178,6 @@ final class UsageStore {
         var id: String { "\(source.rawValue):\(sessionID)" }
     }
 
-    static let pollInterval: Duration = .seconds(15)
     static let chatRetention: TimeInterval = 90 * 86_400
     /// A session counts as active if it logged usage this recently.
     static let activeWindow: TimeInterval = 30 * 60
@@ -187,6 +190,8 @@ final class UsageStore {
     private(set) var mcpUse: [String: [String: Date]] = [:]
     private(set) var lastRefresh: Date?
     private(set) var isRefreshing = false
+    /// Why the last live plan request (Claude Code's sign-in) failed, if it did.
+    private(set) var liveUsageError: String?
     var range: Range = .today
 
     @ObservationIgnored private let settings: SettingsStore
@@ -194,8 +199,16 @@ final class UsageStore {
     @ObservationIgnored private let scanner: UsageScanner
     @ObservationIgnored private var chatRecords: [UsageRecord] = []
     @ObservationIgnored private var agentRecords: [UsageRecord] = []
-    @ObservationIgnored private var visibleViews = 0
-    @ObservationIgnored private var pollTask: Task<Void, Never>?
+    @ObservationIgnored private let livePlanFile: URL
+    /// Live plan usage via Claude Code's sign-in (replaceable in tests).
+    @ObservationIgnored var liveClient = ClaudeLiveUsageClient.live
+    /// Claude Code's token, in memory only (read from the keychain once, again only when it expires or
+    /// is refused). Never saved or logged.
+    @ObservationIgnored private var credentials: ClaudeUsageAPI.Credentials?
+    @ObservationIgnored private var lastLiveRequest: Date?
+    @ObservationIgnored private var liveRequestInFlight = false
+    /// Clicking the Usage tab repeatedly doesn't re-ask Anthropic more than this often.
+    static let liveMinimumInterval: TimeInterval = 60
     @ObservationIgnored private let logger = Logger(subsystem: "com.notchdeck.NotchDeck", category: "Usage")
     /// Views ask for the same summaries on every redraw; they're computed once per data / price change.
     @ObservationIgnored private var priceCache: [String: ModelPrice?] = [:]
@@ -211,9 +224,11 @@ final class UsageStore {
     ) {
         self.settings = settings
         chatFile = directory.appending(path: "usage-chat.json")
+        livePlanFile = directory.appending(path: "claude-plan-live.json")
         scanner = UsageScanner(home: home)
         range = Range(rawValue: settings.usagePreferences.defaultRange) ?? .today
         loadChat()
+        claudePlan = loadLivePlan()
         publish()
     }
 
@@ -222,7 +237,13 @@ final class UsageStore {
     /// A status-line snapshot from Claude Code (live plan usage). Snapshots without plan data are ignored.
     func updateClaudeStatusLine(_ json: [String: Any], at date: Date = Date()) {
         guard let live = ClaudePlanStatus.parse(statusLine: json, at: date) else { return }
-        if claudePlan != live { claudePlan = live }
+        // Same numbers as before: nothing to redraw or save (only the timestamp moved).
+        if let current = claudePlan, current.isLive, current.windows == live.windows {
+            claudePlan?.fetchedAt = live.fetchedAt
+            return
+        }
+        claudePlan = live
+        saveLivePlan(live)
     }
 
     func recordChat(model: String, provider: ChatProvider, tokens: TokenCounts, date: Date = Date()) {
@@ -237,28 +258,18 @@ final class UsageStore {
 
     // MARK: Refreshing (Claude Code / Codex logs)
 
-    func viewAppeared() {
-        visibleViews += 1
-        guard pollTask == nil else { return }
-        pollTask = Task { [weak self] in
-            while !Task.isCancelled {
-                await self?.refresh()
-                try? await Task.sleep(for: Self.pollInterval)
-            }
-        }
-    }
-
-    func viewDisappeared() {
-        visibleViews = max(0, visibleViews - 1)
-        guard visibleViews == 0 else { return }
-        pollTask?.cancel()
-        pollTask = nil
+    /// A view showing usage appeared: read the logs only if they were never read this launch.
+    /// (Clicking the Usage tab refreshes; opening the notch doesn't.)
+    func loadIfNeeded() {
+        guard lastRefresh == nil, !isRefreshing else { return }
+        Task { await refresh() }
     }
 
     func refresh() async {
         guard !isRefreshing else { return }
         isRefreshing = true
         defer { isRefreshing = false }
+        async let live: Void = refreshClaudeLive()
         let result = await scanner.scan()
         let cutoff = Date().addingTimeInterval(-UsageScanner.lookback)
         let before = agentRecords.count
@@ -275,6 +286,53 @@ final class UsageStore {
         if mcpServers != result.mcpServers { mcpServers = result.mcpServers }
         lastRefresh = Date()
         if pruned || !result.newRecords.isEmpty { publish() }
+        await live
+    }
+
+    /// Asks Anthropic's usage endpoint (as Claude Code's /usage does) when the user opted in.
+    /// - Parameter force: skip the once-a-minute limit (turning the option on).
+    func refreshClaudeLive(force: Bool = false, now: Date = Date()) async {
+        guard settings.claudeLiveUsageEnabled, !liveRequestInFlight else { return }
+        if !force, let last = lastLiveRequest, now.timeIntervalSince(last) < Self.liveMinimumInterval { return }
+        liveRequestInFlight = true
+        lastLiveRequest = now
+        defer { liveRequestInFlight = false }
+        let client = liveClient
+        do {
+            var tokenWasJustRead = false
+            if credentials == nil || credentials?.isExpired(at: now) == true {
+                credentials = try await Task.detached(priority: .userInitiated) { try client.readCredentials() }.value
+                tokenWasJustRead = true
+            }
+            guard let current = credentials else { return }
+            let plan: ClaudePlanStatus
+            do {
+                plan = try await client.fetch(current)
+            } catch ClaudeUsageAPI.Failure.unauthorized where !tokenWasJustRead {
+                // Claude Code may have renewed its token since: read it again once.
+                credentials = try await Task.detached(priority: .userInitiated) { try client.readCredentials() }.value
+                guard let renewed = credentials else { return }
+                plan = try await client.fetch(renewed)
+            }
+            claudePlan = plan
+            saveLivePlan(plan)
+            liveUsageError = nil
+        } catch {
+            if case ClaudeUsageAPI.Failure.unauthorized = error { credentials = nil }
+            if case ClaudeUsageAPI.Failure.expired = error { credentials = nil }
+            liveUsageError = error.localizedDescription
+            logger.notice("Live Claude usage unavailable: \((error as? ClaudeUsageAPI.Failure).map { String(describing: $0) } ?? "error", privacy: .public)")
+        }
+    }
+
+    /// Turning the option off forgets the token right away.
+    func claudeLiveUsageToggled() {
+        if settings.claudeLiveUsageEnabled {
+            Task { await refreshClaudeLive(force: true) }
+        } else {
+            credentials = nil
+            liveUsageError = nil
+        }
     }
 
     private func publish() {
@@ -392,6 +450,33 @@ final class UsageStore {
     }
 
     // MARK: Persistence
+
+    private struct StoredPlan: Codable {
+        struct Window: Codable { var key: String; var usedPercent: Double; var resetsAt: Date? }
+        var windows: [Window]
+        var fetchedAt: Date?
+    }
+
+    private func loadLivePlan() -> ClaudePlanStatus? {
+        guard let data = try? Data(contentsOf: livePlanFile),
+              let stored = try? JSONDecoder().decode(StoredPlan.self, from: data), !stored.windows.isEmpty else { return nil }
+        return ClaudePlanStatus(
+            windows: stored.windows.map { .init(key: $0.key, usedPercent: $0.usedPercent, resetsAt: $0.resetsAt) },
+            fetchedAt: stored.fetchedAt,
+            isLive: true
+        )
+    }
+
+    private func saveLivePlan(_ plan: ClaudePlanStatus) {
+        let stored = StoredPlan(windows: plan.windows.map { .init(key: $0.key, usedPercent: $0.usedPercent, resetsAt: $0.resetsAt) },
+                                fetchedAt: plan.fetchedAt)
+        do {
+            try FileManager.default.createDirectory(at: livePlanFile.deletingLastPathComponent(), withIntermediateDirectories: true)
+            try JSONEncoder().encode(stored).write(to: livePlanFile, options: .atomic)
+        } catch {
+            logger.error("Couldn't save the live plan usage: \(error.localizedDescription, privacy: .public)")
+        }
+    }
 
     private func loadChat() {
         guard let data = try? Data(contentsOf: chatFile),

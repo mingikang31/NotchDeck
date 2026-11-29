@@ -19,6 +19,10 @@ nonisolated struct ToolPreview: Equatable, Sendable {
     /// File content or the raw input as pretty JSON.
     var body: String?
 
+    /// A diff or file content to show: the approval needs the tall notch. A command or URL fits the
+    /// compact Progress bubble.
+    var needsRoom: Bool { !(diff ?? []).isEmpty || body != nil }
+
     static func make(toolName: String, input: [String: Any]) -> ToolPreview {
         func string(_ key: String) -> String? { input[key] as? String }
         switch toolName {
@@ -127,18 +131,47 @@ final class PendingApproval: Identifiable {
     let receivedAt = Date()
     /// Claude Code's own "don't ask again" suggestions (`permission_suggestions`) with behavior allow.
     let allowSuggestions: [[String: Any]]
+    /// The agent session asking (links the card to the Progress / Conversation view).
+    let sessionID: String?
+    /// The session's permission mode when it asked (`default`, `acceptEdits`, …).
+    let permissionMode: String?
+    /// What the tool would run with (to recognize it when it's answered somewhere else).
+    let toolInput: [String: Any]
+    let transcriptPath: String?
     fileprivate let exchange: HTTPExchange
+    /// Watches the session's transcript for the answer given in Claude Code's own dialog.
+    fileprivate var transcriptWatcher: FileChangeWatcher?
+    fileprivate var transcriptCheck: Task<Void, Never>?
+    /// Earlier identical tool calls that already had results when the request arrived.
+    fileprivate var earlierResolvedToolUses: Set<String> = []
 
     var projectName: String { (cwd as NSString).lastPathComponent }
     var canAlwaysAllow: Bool { !allowSuggestions.isEmpty }
+    var sessionKey: String? { sessionID.map { AgentSession.key(agent, $0) } }
+    /// Claude Code can switch the session's mode as part of the answer; Codex can't.
+    var canSwitchMode: Bool { agent == .claudeCode }
+    var currentMode: ClaudePermissionMode? { permissionMode.flatMap(ClaudePermissionMode.init(claudeValue:)) }
 
-    init(agent: HookAgent, toolName: String, preview: ToolPreview, cwd: String, allowSuggestions: [[String: Any]], exchange: HTTPExchange) {
+    init(agent: HookAgent, toolName: String, preview: ToolPreview, cwd: String, allowSuggestions: [[String: Any]],
+         sessionID: String? = nil, permissionMode: String? = nil, toolInput: [String: Any] = [:], transcriptPath: String? = nil,
+         exchange: HTTPExchange) {
         self.agent = agent
         self.toolName = toolName
         self.preview = preview
         self.cwd = cwd
         self.allowSuggestions = allowSuggestions
+        self.sessionID = sessionID
+        self.permissionMode = permissionMode
+        self.toolInput = toolInput
+        self.transcriptPath = transcriptPath
         self.exchange = exchange
+    }
+
+    /// Same tool, same input (JSON equality), from the same session.
+    func matches(_ json: [String: Any], agent: HookAgent) -> Bool {
+        guard agent == self.agent, json["session_id"] as? String == sessionID, json["tool_name"] as? String == toolName,
+              let input = json["tool_input"] as? [String: Any] else { return false }
+        return NSDictionary(dictionary: input).isEqual(to: toolInput)
     }
 }
 
@@ -147,10 +180,15 @@ final class PendingApproval: Identifiable {
 final class AgentHookStore {
     enum Decision: Equatable {
         case approved, alwaysApproved, denied
+        /// Approve, and switch the Claude Code session to another permission mode.
+        case approvedSwitchingMode(ClaudePermissionMode)
         /// No answer: Claude Code shows its normal terminal prompt instead.
         case handedBack
         /// Claude Code stopped waiting (answered in the terminal, or timed out).
         case withdrawn
+        /// Answered in the agent's own prompt (e.g. VS Code's dialog), which doesn't close the hook
+        /// request: seen from the session's next hooks or its transcript. nil = unknown which way.
+        case answeredElsewhere(allowed: Bool?)
     }
 
     struct ActivityEntry: Identifiable, Equatable {
@@ -177,6 +215,13 @@ final class AgentHookStore {
     private(set) var hookError: [HookAgent: String] = [:]
     private(set) var activity: [ActivityEntry] = []
     private(set) var lastFinished: FinishedEvent?
+    /// Live Claude Code / Codex sessions (fed by the activity hooks).
+    let sessions = AgentSessionStore()
+    /// The mode new sessions start in, read from each agent's config (nil = something NotchDeck doesn't offer).
+    private(set) var claudeDefaultMode: ClaudePermissionMode? = .manual
+    private(set) var claudeDefaultModeRaw: String?
+    private(set) var codexDefaultMode: CodexPermissionMode? = .askForApproval
+    private(set) var modeError: String?
 
     var current: PendingApproval? { pending.first }
 
@@ -197,9 +242,10 @@ final class AgentHookStore {
     @ObservationIgnored private var observingPort = false
     @ObservationIgnored private let logger = Logger(subsystem: "com.notchdeck.NotchDeck", category: "AgentHooks")
 
-    init(settings: SettingsStore, configURLs: [HookAgent: URL] = [:]) {
+    init(settings: SettingsStore, configURLs: [HookAgent: URL] = [:], statusLineScriptURL: URL? = nil) {
         self.settings = settings
         self.configURLs = configURLs
+        if let statusLineScriptURL { self.statusLineScriptURL = statusLineScriptURL }
         if settings.agentHookToken.isEmpty {
             settings.agentHookToken = Self.makeToken()
         }
@@ -217,6 +263,7 @@ final class AgentHookStore {
         isActive = active
         logger.notice("Agent hooks \(active ? "starting" : "stopping", privacy: .public) (port \(self.settings.agentServerPort))")
         if active {
+            refreshHookStatus(upgrading: true)
             startServer()
             if !observingPort {
                 observingPort = true
@@ -266,11 +313,78 @@ final class AgentHookStore {
         guard let route = HookAgent.route(request.path) else {
             return exchange.respond(.json(["error": "Not found"], status: 404))
         }
-        if route.isPermission {
+        switch route.endpoint {
+        case .permission:
             enqueue(json, agent: route.agent, exchange: exchange)
-        } else {
+            sessions.handle(json.merging(["hook_event_name": "PermissionRequest"]) { current, _ in current }, agent: route.agent)
+        case .stop:
             exchange.respond(.empty)
+            let stop = json.merging(["hook_event_name": "Stop"]) { current, _ in current }
+            resolveAnsweredElsewhere(by: stop, agent: route.agent)
             finished(json, agent: route.agent)
+            sessions.handle(stop, agent: route.agent)
+        case .event:
+            // Activity only: answer at once with no decision, then update the session.
+            exchange.respond(.empty)
+            resolveAnsweredElsewhere(by: json, agent: route.agent)
+            sessions.handle(json, agent: route.agent)
+        }
+    }
+
+    /// A request answered in the agent's own prompt (VS Code's dialog, the terminal) leaves the hook
+    /// request open, so the card would wait for its 2-minute hand-back. The session's next hooks tell:
+    /// the same tool finishing means it was allowed; the turn ending or a new prompt means it's moot.
+    func resolveAnsweredElsewhere(by json: [String: Any], agent: HookAgent) {
+        guard let sessionID = json["session_id"] as? String else { return }
+        let event = json["hook_event_name"] as? String ?? ""
+        for approval in pending where approval.agent == agent && approval.sessionID == sessionID {
+            switch event {
+            case "PostToolUse", "PostToolUseFailure":
+                if approval.matches(json, agent: agent) { finish(approval, .answeredElsewhere(allowed: true)) }
+            case "Stop", "StopFailure", "UserPromptSubmit", "SessionEnd":
+                finish(approval, .answeredElsewhere(allowed: nil))
+            default:
+                break
+            }
+        }
+    }
+
+    // MARK: Answers given in Claude Code's own dialog (transcript)
+
+    /// Claude Code records the tool call before asking, and its result (or "The user doesn't want to
+    /// proceed…") as soon as it's answered, including a denial, which sends no hook at all.
+    private func watchTranscript(for approval: PendingApproval) {
+        guard approval.agent == .claudeCode, let path = approval.transcriptPath,
+              let inputJSON = try? JSONSerialization.data(withJSONObject: approval.toolInput) else { return }
+        let id = approval.id
+        let toolName = approval.toolName
+        Task { [weak self] in
+            // Identical earlier calls that already have results aren't this request.
+            let earlier = await Task.detached(priority: .utility) {
+                AgentTranscript.toolUseOutcomes(path: path, toolName: toolName, inputJSON: inputJSON)
+            }.value
+            guard let self, let approval = self.pending.first(where: { $0.id == id }) else { return }
+            approval.earlierResolvedToolUses = Set(earlier.filter { $0.succeeded != nil }.map(\.id))
+            approval.transcriptWatcher = FileChangeWatcher(path: path) { [weak self] in
+                Task { @MainActor in self?.scheduleTranscriptCheck(id, path: path, toolName: toolName, inputJSON: inputJSON) }
+            }
+        }
+    }
+
+    private func scheduleTranscriptCheck(_ id: PendingApproval.ID, path: String, toolName: String, inputJSON: Data) {
+        guard let approval = pending.first(where: { $0.id == id }) else { return }
+        approval.transcriptCheck?.cancel()
+        approval.transcriptCheck = Task { [weak self] in
+            try? await Task.sleep(for: .milliseconds(150))   // a burst of writes → one read
+            guard !Task.isCancelled else { return }
+            let outcomes = await Task.detached(priority: .utility) {
+                AgentTranscript.toolUseOutcomes(path: path, toolName: toolName, inputJSON: inputJSON)
+            }.value
+            guard let self, let approval = self.pending.first(where: { $0.id == id }) else { return }
+            let current = outcomes.filter { !approval.earlierResolvedToolUses.contains($0.id) }
+            if let latest = current.last, let succeeded = latest.succeeded {
+                self.finish(approval, .answeredElsewhere(allowed: succeeded))
+            }
         }
     }
 
@@ -284,9 +398,14 @@ final class AgentHookStore {
             preview: .make(toolName: toolName, input: input),
             cwd: json["cwd"] as? String ?? "",
             allowSuggestions: suggestions,
+            sessionID: json["session_id"] as? String,
+            permissionMode: json["permission_mode"] as? String,
+            toolInput: input,
+            transcriptPath: json["transcript_path"] as? String,
             exchange: exchange
         )
         pending.append(approval)
+        watchTranscript(for: approval)
         let id = approval.id
         exchange.onCancel { [weak self] in
             Task { @MainActor in self?.withdraw(id) }
@@ -329,6 +448,11 @@ final class AgentHookStore {
     }
 
     func approve() { if let current { finish(current, .approved) } }
+    /// Approve and switch the Claude Code session's permission mode (e.g. to Edit automatically).
+    func approve(switchingTo mode: ClaudePermissionMode) {
+        guard let current else { return }
+        finish(current, current.canSwitchMode ? .approvedSwitchingMode(mode) : .approved)
+    }
     func alwaysApprove() { if let current, current.canAlwaysAllow { finish(current, .alwaysApproved) } }
     func deny() { if let current { finish(current, .denied) } }
     func handBack() { if let current { finish(current, .handedBack) } }
@@ -341,9 +465,13 @@ final class AgentHookStore {
             behavior = ["behavior": "allow"]
         case .alwaysApproved:
             behavior = ["behavior": "allow", "updatedPermissions": allowSuggestions]
+        case .approvedSwitchingMode(let mode):
+            behavior = ["behavior": "allow", "updatedPermissions": [
+                ["type": "setMode", "mode": mode.rawValue, "destination": "session"],
+            ]]
         case .denied:
             behavior = ["behavior": "deny", "message": "The user denied this from NotchDeck."]
-        case .handedBack, .withdrawn:
+        case .handedBack, .withdrawn, .answeredElsewhere:
             return nil
         }
         return ["hookSpecificOutput": ["hookEventName": "PermissionRequest", "decision": behavior]]
@@ -352,21 +480,40 @@ final class AgentHookStore {
     private func finish(_ approval: PendingApproval, _ decision: Decision) {
         guard let index = pending.firstIndex(where: { $0.id == approval.id }) else { return }
         pending.remove(at: index)
+        approval.transcriptWatcher?.cancel()
+        approval.transcriptWatcher = nil
+        approval.transcriptCheck?.cancel()
         if decision != .withdrawn {
             let body = Self.responseBody(for: decision, allowSuggestions: approval.allowSuggestions)
             approval.exchange.respond(body.map { HTTPResponse.json($0) } ?? .empty)
         }
+        let allowed = switch decision {
+        case .approved, .alwaysApproved, .approvedSwitchingMode: true
+        default: false
+        }
+        switch decision {
+        case .withdrawn, .handedBack, .answeredElsewhere(allowed: nil):
+            break
+        case .answeredElsewhere(allowed: let elsewhere?):
+            sessions.approvalAnswered(agent: approval.agent, sessionID: approval.sessionID, allowed: elsewhere)
+        default:
+            sessions.approvalAnswered(agent: approval.agent, sessionID: approval.sessionID, allowed: allowed)
+        }
         let verb = switch decision {
         case .approved: "Approved"
+        case .approvedSwitchingMode(let mode): "Approved (now \(mode.displayName))"
         case .alwaysApproved: "Always allowed"
         case .denied: "Denied"
         case .handedBack: "Handed back to the terminal"
         case .withdrawn: "Answered in the terminal"
+        case .answeredElsewhere(allowed: true): "Allowed in \(approval.agent.displayName)"
+        case .answeredElsewhere(allowed: false): "Denied in \(approval.agent.displayName)"
+        case .answeredElsewhere(allowed: nil): "Answered in \(approval.agent.displayName)"
         }
         let symbol = switch decision {
-        case .approved, .alwaysApproved: "checkmark.circle"
+        case .approved, .alwaysApproved, .approvedSwitchingMode: "checkmark.circle"
         case .denied: "xmark.circle"
-        case .handedBack, .withdrawn: "arrow.uturn.left.circle"
+        case .handedBack, .withdrawn, .answeredElsewhere: "arrow.uturn.left.circle"
         }
         log("\(verb): \(approval.agent.displayName) · \(approval.preview.title.lowercased()) · \(approval.projectName)", symbol: symbol)
         if pending.isEmpty { onQueueEmptied() }
@@ -407,14 +554,70 @@ final class AgentHookStore {
 
     func configURL(for agent: HookAgent) -> URL { configURLs[agent] ?? agent.defaultConfigURL }
 
-    func refreshHookStatus() {
+    /// - Parameter upgrading: bring hooks installed by an older NotchDeck up to date (only when the
+    ///   module starts, never from tests or the Settings pane).
+    func refreshHookStatus(upgrading: Bool = false) {
         for agent in HookAgent.allCases {
-            hookStatus[agent] = AgentHookInstaller.status(at: configURL(for: agent), port: settings.agentServerPort, token: settings.agentHookToken)
+            let url = configURL(for: agent)
+            var status = AgentHookInstaller.status(at: url, port: settings.agentServerPort, token: settings.agentHookToken)
+            // Installed by an older NotchDeck without the live-activity hooks: add them (same port and
+            // token, NotchDeck's own entries only; the file is backed up first).
+            if upgrading, status == .needsUpdate, let current = try? AgentHookInstaller.readSettings(at: url),
+               AgentHookInstaller.needsEventUpgradeOnly(current, port: settings.agentServerPort, token: settings.agentHookToken) {
+                do {
+                    try AgentHookInstaller.install(at: url, agent: agent, port: settings.agentServerPort, token: settings.agentHookToken)
+                    status = AgentHookInstaller.status(at: url, port: settings.agentServerPort, token: settings.agentHookToken)
+                    log("\(agent.displayName) hook updated for live progress", symbol: "arrow.triangle.2.circlepath")
+                    logger.notice("Upgraded the \(agent.displayName, privacy: .public) hook with activity events")
+                } catch {
+                    logger.error("Couldn't upgrade the \(agent.displayName, privacy: .public) hook: \(error.localizedDescription, privacy: .public)")
+                }
+            }
+            hookStatus[agent] = status
         }
+        refreshDefaultModes()
         let claudeSettings = configURL(for: .claudeCode)
         ClaudeStatusLineInstaller.refreshScript(settingsURL: claudeSettings, scriptURL: statusLineScriptURL,
                                                 port: settings.agentServerPort, token: settings.agentHookToken)
         statusLineStatus = ClaudeStatusLineInstaller.status(at: claudeSettings)
+    }
+
+    // MARK: Permission modes (the mode new sessions start in)
+
+    /// `~/.codex/config.toml`, next to the hooks file.
+    var codexConfigURL: URL { configURL(for: .codex).deletingLastPathComponent().appending(path: "config.toml") }
+
+    func refreshDefaultModes() {
+        let claude = (try? AgentHookInstaller.readSettings(at: configURL(for: .claudeCode))) ?? [:]
+        claudeDefaultMode = AgentModeConfig.claudeDefaultMode(in: claude)
+        claudeDefaultModeRaw = AgentModeConfig.claudeDefaultModeRaw(in: claude)
+        codexDefaultMode = AgentModeConfig.codexMode(inTOML: AgentModeConfig.readCodexConfig(at: codexConfigURL))
+    }
+
+    func setClaudeDefaultMode(_ mode: ClaudePermissionMode) {
+        do {
+            let url = configURL(for: .claudeCode)
+            let current = try AgentHookInstaller.readSettings(at: url)
+            try AgentHookInstaller.writeSettings(AgentModeConfig.settingClaudeDefaultMode(mode, in: current), to: url)
+            modeError = nil
+            log("Claude Code starts in \(mode.displayName) mode", symbol: mode.symbolName)
+        } catch {
+            modeError = error.localizedDescription
+        }
+        refreshDefaultModes()
+    }
+
+    func setCodexDefaultMode(_ mode: CodexPermissionMode) {
+        do {
+            let url = codexConfigURL
+            let updated = AgentModeConfig.settingCodexMode(mode, inTOML: AgentModeConfig.readCodexConfig(at: url))
+            try AgentModeConfig.writeCodexConfig(updated, to: url)
+            modeError = nil
+            log("Codex starts in \(mode.displayName) mode", symbol: mode.symbolName)
+        } catch {
+            modeError = error.localizedDescription
+        }
+        refreshDefaultModes()
     }
 
     // MARK: Claude Code status line (live plan usage)

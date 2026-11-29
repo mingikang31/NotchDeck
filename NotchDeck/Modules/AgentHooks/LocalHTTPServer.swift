@@ -230,3 +230,28 @@ nonisolated final class LocalHTTPServer: @unchecked Sendable {
         }
     }
 }
+
+/// Calls `onChange` (on a background queue) whenever a file is written to. Event-driven (kqueue via
+/// DispatchSource), no polling; stops when cancelled or deallocated.
+nonisolated final class FileChangeWatcher: @unchecked Sendable {
+    private var source: DispatchSourceFileSystemObject?
+
+    init?(path: String, onChange: @escaping @Sendable () -> Void) {
+        let descriptor = open(path, O_EVTONLY)
+        guard descriptor >= 0 else { return nil }
+        let source = DispatchSource.makeFileSystemObjectSource(
+            fileDescriptor: descriptor, eventMask: [.write, .extend], queue: .global(qos: .utility)
+        )
+        source.setEventHandler(handler: onChange)
+        source.setCancelHandler { close(descriptor) }
+        source.resume()
+        self.source = source
+    }
+
+    func cancel() {
+        source?.cancel()
+        source = nil
+    }
+
+    deinit { source?.cancel() }
+}

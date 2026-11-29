@@ -53,8 +53,16 @@ struct ClaudeHookInstallerTests {
         #expect(installed["model"] as? String == "opus")
         #expect((installed["permissions"] as? [String: Any])?["allow"] as? [String] == ["Bash(npm test)"])
         let hooks = try #require(installed["hooks"] as? [String: Any])
-        #expect((hooks["PreToolUse"] as? [[String: Any]])?.count == 1)
+        // The user's own PreToolUse group is untouched; NotchDeck's activity hook is a separate group.
+        let preToolUse = try #require(hooks["PreToolUse"] as? [[String: Any]])
+        #expect(preToolUse.count == 2)
+        #expect(preToolUse.first?["matcher"] as? String == "Bash")
+        #expect(((preToolUse.first?["hooks"] as? [[String: Any]])?.first?["command"] as? String) == "~/guard.sh")
         #expect((hooks["Stop"] as? [[String: Any]])?.count == 2)          // user's + NotchDeck's
+        for event in AgentHookInstaller.activityEvents {
+            let url = ((hooks[event] as? [[String: Any]])?.last?["hooks"] as? [[String: Any]])?.first?["url"] as? String
+            #expect(url == "http://127.0.0.1:49152/notchdeck/event", "\(event)")
+        }
         let permission = try #require((hooks["PermissionRequest"] as? [[String: Any]])?.first)
         let handler = try #require((permission["hooks"] as? [[String: Any]])?.first)
         #expect(handler["type"] as? String == "http")
@@ -319,7 +327,11 @@ struct CodexHookTests {
         let existing: [String: Any] = ["hooks": ["PreToolUse": [["matcher": "^Bash$", "hooks": [["type": "command", "command": "python3 policy.py"]]]]]]
         let installed = AgentHookInstaller.installing(into: existing, agent: .codex, port: 47823, token: "tok")
         let hooks = try #require(installed["hooks"] as? [String: Any])
-        #expect((hooks["PreToolUse"] as? [[String: Any]])?.count == 1)
+        #expect((hooks["PreToolUse"] as? [[String: Any]])?.count == 2)   // the user's policy + NotchDeck's activity hook
+        let activity = try #require(((hooks["PostToolUse"] as? [[String: Any]])?.first?["hooks"] as? [[String: Any]])?.first)
+        // Activity hooks print nothing, so Codex can never read their output as a decision.
+        #expect((activity["command"] as? String)?.contains("-o /dev/null") == true)
+        #expect((activity["command"] as? String)?.contains("/notchdeck/codex/event") == true)
         let handler = try #require(((hooks["PermissionRequest"] as? [[String: Any]])?.first?["hooks"] as? [[String: Any]])?.first)
         #expect(handler["type"] as? String == "command")
         let command = try #require(handler["command"] as? String)
@@ -337,8 +349,13 @@ struct CodexHookTests {
     }
 
     @Test func routesDistinguishAgents() {
-        #expect(HookAgent.route("/notchdeck/permission-request")! == (HookAgent.claudeCode, true))
-        #expect(HookAgent.route("/notchdeck/codex/stop")! == (HookAgent.codex, false))
+        let permission = HookAgent.route("/notchdeck/permission-request")
+        #expect(permission?.agent == .claudeCode && permission?.endpoint == .permission)
+        let stop = HookAgent.route("/notchdeck/codex/stop")
+        #expect(stop?.agent == .codex && stop?.endpoint == .stop)
+        let event = HookAgent.route("/notchdeck/codex/event")
+        #expect(event?.agent == .codex && event?.endpoint == .event)
+        #expect(HookAgent.route("/notchdeck/event")?.agent == .claudeCode)
         #expect(HookAgent.route("/notchdeck/other") == nil)
     }
 
@@ -397,7 +414,10 @@ struct CodexHookTests {
         let settings = SettingsStore(defaults: UserDefaults(suiteName: "NotchDeckCodex.\(UUID().uuidString)")!)
         settings.agentServerPort = Int.random(in: 51_000...59_000)
         settings.agentChimeEnabled = false
-        let store = AgentHookStore(settings: settings, configURLs: [:])
+        let dir = FileManager.default.temporaryDirectory.appending(path: "codex-\(UUID().uuidString)", directoryHint: .isDirectory)
+        let store = AgentHookStore(settings: settings,
+                                   configURLs: [.claudeCode: dir.appending(path: "claude/settings.json"), .codex: dir.appending(path: "codex/hooks.json")],
+                                   statusLineScriptURL: dir.appending(path: "statusline.sh"))
         store.setActive(true)
         defer { store.setActive(false) }
         for _ in 0..<200 { if case .running = store.serverState { break }; try? await Task.sleep(for: .milliseconds(10)) }

@@ -59,19 +59,40 @@ nonisolated enum ExpandedLayout: Equatable, Sendable {
     /// Exactly as tall as the module's measured content (body height, cutout strip included).
     case fitted(CGFloat)
 
-    /// Modules whose notch hugs their content instead of using a fixed height.
-    static let contentFittedModules: Set<NotchModule> = [.systemMonitor, .liveActivities, .worldClock]
+    /// Per-module display choices that change a module's height.
+    struct Options: Equatable, Sendable {
+        var agentStyle: AgentDisplayStyle = .progress
+        var calendarShowsMonth = false
+        /// The waiting request has a diff / file to show (the Progress view then uses the tall notch).
+        var approvalNeedsRoom = false
+    }
+
+    /// Modules whose notch always hugs their content instead of using a fixed height.
+    static let contentFittedModules: Set<NotchModule> = [.systemMonitor, .liveActivities, .worldClock, .stickies]
+
+    /// Whether `module` is laid out at its natural height and measured (see `fitted`).
+    /// Agent Hooks' Progress view and the Calendar with its month grid hug their content too.
+    static func fitsContent(_ module: NotchModule, hasPendingApproval: Bool, options: Options = Options()) -> Bool {
+        if contentFittedModules.contains(module) { return true }
+        switch module {
+        case .agentHooks: return options.agentStyle == .progress && (!hasPendingApproval || !options.approvalNeedsRoom)
+        case .calendar: return options.calendarShowsMonth
+        default: return false
+        }
+    }
 
     /// AI Chat, the list modules (To-Dos, Clipboard), the camera Mirror, and Agent Hooks while an
-    /// approval card is showing need the extra height; content-fitted modules use their measured
-    /// height (tall until the first measurement arrives).
-    static func forModule(_ module: NotchModule?, hasPendingApproval: Bool, fittedHeight: CGFloat? = nil) -> ExpandedLayout {
-        if let module, contentFittedModules.contains(module) {
+    /// approval card is showing (or in the Conversation view) need the extra height; content-fitted
+    /// modules use their measured height (tall until the first measurement arrives).
+    static func forModule(
+        _ module: NotchModule?, hasPendingApproval: Bool, fittedHeight: CGFloat? = nil, options: Options = Options()
+    ) -> ExpandedLayout {
+        if let module, fitsContent(module, hasPendingApproval: hasPendingApproval, options: options) {
             return fittedHeight.map { .fitted($0) } ?? .tall
         }
         switch module {
         case .aiChat, .todos, .clipboard, .mirror, .usage, .commandRunner: return .tall
-        case .agentHooks: return hasPendingApproval ? .tall : .standard
+        case .agentHooks: return hasPendingApproval || options.agentStyle == .conversation ? .tall : .standard
         default: return .standard
         }
     }

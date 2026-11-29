@@ -27,7 +27,12 @@ struct NotchRootView: View {
         let layout = ExpandedLayout.forModule(
             activeModule,
             hasPendingApproval: !agentHooks.pending.isEmpty,
-            fittedHeight: activeModule.flatMap { model.fittedBodyHeights[$0] }
+            fittedHeight: activeModule.flatMap { model.fittedBodyHeights[$0] },
+            options: ExpandedLayout.Options(
+                agentStyle: settings.agentDisplayStyle,
+                calendarShowsMonth: settings.calendarLayout == .agendaWithMonth,
+                approvalNeedsRoom: agentHooks.current?.preview.needsRoom ?? false
+            )
         )
         let expandedMetrics = geometry.metrics(for: .expanded, layout: layout)
         let topRowHeight = geometry.metrics(for: state, wing: wing, layout: layout).bodySize.height

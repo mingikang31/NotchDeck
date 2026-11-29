@@ -389,16 +389,32 @@ nonisolated struct ClaudePlanStatus: Equatable, Sendable {
     /// Windows shown, in this order (others in the cache are internal / promotional).
     static let knownWindows = ["five_hour", "seven_day", "seven_day_opus", "seven_day_sonnet"]
 
+    /// Older than this, the numbers aren't shown as current. Claude Code itself stops trusting its saved
+    /// copy after an hour (and only refreshes it when /usage is opened or a limit is hit), so a copy
+    /// from this morning can say 19% when the real figure is 85%.
+    static let staleAfter: TimeInterval = 3600
+
+    func isStale(at now: Date) -> Bool {
+        guard let fetchedAt else { return true }
+        return now.timeIntervalSince(fetchedAt) > Self.staleAfter
+    }
+
+    /// The known windows from a usage object (`{"five_hour": {"utilization": 12.0, "resets_at": "…"}, …}`):
+    /// the shape of Anthropic's usage endpoint, which Claude Code also saves in `~/.claude.json`.
+    static func windows(fromUtilization utilization: [String: Any]) -> [Window] {
+        knownWindows.compactMap { key -> Window? in
+            guard let window = utilization[key] as? [String: Any],
+                  let used = (window["utilization"] as? NSNumber)?.doubleValue else { return nil }
+            return Window(key: key, usedPercent: used, resetsAt: parseResetDate(window["resets_at"]))
+        }
+    }
+
     static func parse(claudeJSON: Data?) -> ClaudePlanStatus? {
         guard let data = claudeJSON,
               let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
               let cached = json["cachedUsageUtilization"] as? [String: Any],
               let utilization = cached["utilization"] as? [String: Any] else { return nil }
-        let windows = knownWindows.compactMap { key -> Window? in
-            guard let window = utilization[key] as? [String: Any],
-                  let used = (window["utilization"] as? NSNumber)?.doubleValue else { return nil }
-            return Window(key: key, usedPercent: used, resetsAt: parseResetDate(window["resets_at"]))
-        }
+        let windows = windows(fromUtilization: utilization)
         guard !windows.isEmpty else { return nil }
         let fetchedAt = (cached["fetchedAtMs"] as? NSNumber).map { Date(timeIntervalSince1970: $0.doubleValue / 1000) }
         return ClaudePlanStatus(windows: windows, fetchedAt: fetchedAt)

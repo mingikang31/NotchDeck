@@ -9,6 +9,10 @@ extension KeyboardShortcuts.Name {
     static let togglePomodoro = Self("togglePomodoro")
     static let toggleCameraMirror = Self("toggleCameraMirror")
     static let approveAgentRequest = Self("approveAgentRequest")
+    // Not user-configurable: active only while an approval card is on screen (see ShortcutManager).
+    static let approvalCardApprove = Self("approvalCardApprove", initial: .init(.return, modifiers: [.command]))
+    static let approvalCardAlwaysAllow = Self("approvalCardAlwaysAllow", initial: .init(.return, modifiers: [.command, .shift]))
+    static let approvalCardDeny = Self("approvalCardDeny", initial: .init(.escape))
 }
 
 /// Every user-configurable global shortcut.
@@ -63,10 +67,15 @@ enum ShortcutAction: CaseIterable, Identifiable {
 /// Registers global hotkeys (Carbon hot keys via KeyboardShortcuts; no Accessibility permission).
 final class ShortcutManager {
     private let perform: (ShortcutAction) -> Void
+    private let approvalKey: (AgentHookStore.KeyAction) -> Void
     private let logger = Logger(subsystem: "com.notchdeck.NotchDeck", category: "Shortcuts")
+    private var approvalKeysActive = false
 
-    init(perform: @escaping (ShortcutAction) -> Void) {
+    static let approvalCardNames: [KeyboardShortcuts.Name] = [.approvalCardApprove, .approvalCardAlwaysAllow, .approvalCardDeny]
+
+    init(perform: @escaping (ShortcutAction) -> Void, approvalKey: @escaping (AgentHookStore.KeyAction) -> Void = { _ in }) {
         self.perform = perform
+        self.approvalKey = approvalKey
     }
 
     func register() {
@@ -76,6 +85,24 @@ final class ShortcutManager {
                 self?.perform(action)
             }
         }
+        // Esc / ⌘↩ / ⌘⇧↩ answer an approval card from any app, but only while the card is on screen:
+        // disabled before their handlers exist, so they're never taken from other apps otherwise.
+        KeyboardShortcuts.disable(Self.approvalCardNames)
+        KeyboardShortcuts.onKeyDown(for: .approvalCardApprove) { [weak self] in self?.approvalKey(.approve) }
+        KeyboardShortcuts.onKeyDown(for: .approvalCardAlwaysAllow) { [weak self] in self?.approvalKey(.alwaysApprove) }
+        KeyboardShortcuts.onKeyDown(for: .approvalCardDeny) { [weak self] in self?.approvalKey(.deny) }
+    }
+
+    /// Turns the approval card's ⌘↩ / ⌘⇧↩ into system-wide shortcuts (true) or releases them.
+    func setApprovalKeysActive(_ active: Bool) {
+        guard active != approvalKeysActive else { return }
+        approvalKeysActive = active
+        if active {
+            KeyboardShortcuts.enable(Self.approvalCardNames)
+        } else {
+            KeyboardShortcuts.disable(Self.approvalCardNames)
+        }
+        logger.debug("Approval card keys \(active ? "on" : "off", privacy: .public)")
     }
 
     static func restoreDefaults() {

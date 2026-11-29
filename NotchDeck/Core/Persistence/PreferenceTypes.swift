@@ -105,6 +105,60 @@ nonisolated enum SystemOverviewStyle: String, CaseIterable, Identifiable, Sendab
     }
 }
 
+/// How the Agent Hooks tab shows what Claude Code / Codex are doing.
+nonisolated enum AgentDisplayStyle: String, CaseIterable, Identifiable, Sendable {
+    /// The current task's steps (✓ done, running, "Thinking…") with the latest message or the
+    /// waiting request beside them.
+    case progress
+    /// The conversation as a chat: your prompts, the agent's replies, its thinking and tool calls.
+    case conversation
+    /// Connection status and the recent approvals log (the original layout).
+    case compact
+
+    var id: String { rawValue }
+
+    var displayName: String {
+        switch self {
+        case .progress: "Progress"
+        case .conversation: "Conversation"
+        case .compact: "Compact"
+        }
+    }
+
+    var symbolName: String {
+        switch self {
+        case .progress: "checklist"
+        case .conversation: "bubble.left.and.bubble.right"
+        case .compact: "list.bullet.rectangle"
+        }
+    }
+
+    var summary: String {
+        switch self {
+        case .progress: "The task's steps with a check as each finishes, \"Thinking…\" while it works, and its latest message (or the waiting request) on the side."
+        case .conversation: "A scrolling chat: your prompts, replies, thinking and every tool call as it happens."
+        case .compact: "Connection status and recent approvals, like before."
+        }
+    }
+}
+
+/// Calendar tab layout.
+nonisolated enum CalendarLayout: String, CaseIterable, Identifiable, Sendable {
+    /// Upcoming events grouped by day.
+    case agenda
+    /// The same list beside a month grid (dots mark days with events; click a day to see it).
+    case agendaWithMonth
+
+    var id: String { rawValue }
+
+    var displayName: String {
+        switch self {
+        case .agenda: "Upcoming list"
+        case .agendaWithMonth: "List + month calendar"
+        }
+    }
+}
+
 /// How far ahead the Calendar module looks.
 nonisolated enum CalendarRange: String, CaseIterable, Identifiable, Sendable {
     case next24Hours, next3Days, next7Days
@@ -135,7 +189,7 @@ nonisolated enum ChatProvider: String, CaseIterable, Codable, Sendable {
 /// Every notch module, in default tab order.
 nonisolated enum NotchModule: String, CaseIterable, Codable, Identifiable, Sendable {
     case media, fileTray, aiChat, agentHooks, systemMonitor, calendar, liveActivities, pomodoro, todos, clipboard, mirror,
-         worldClock, usage, commandRunner
+         worldClock, usage, commandRunner, stickies
 
     var id: String { rawValue }
 
@@ -155,6 +209,7 @@ nonisolated enum NotchModule: String, CaseIterable, Codable, Identifiable, Senda
         case .worldClock: "World Clock"
         case .usage: "Usage"
         case .commandRunner: "Terminal"
+        case .stickies: "Stickies"
         }
     }
 
@@ -174,6 +229,7 @@ nonisolated enum NotchModule: String, CaseIterable, Codable, Identifiable, Senda
         case .worldClock: "globe"
         case .usage: "chart.bar.fill"
         case .commandRunner: "apple.terminal"
+        case .stickies: "note.text"
         }
     }
 
@@ -192,7 +248,7 @@ nonisolated enum NotchModule: String, CaseIterable, Codable, Identifiable, Senda
         case .aiChat: 4
         case .agentHooks: 5
         case .systemMonitor, .liveActivities, .pomodoro, .todos, .clipboard, .mirror: 6
-        case .worldClock, .usage, .commandRunner: 7   // additions after the original spec
+        case .worldClock, .usage, .commandRunner, .stickies: 7   // additions after the original spec
         }
     }
 }

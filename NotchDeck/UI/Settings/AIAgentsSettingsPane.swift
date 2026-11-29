@@ -253,12 +253,23 @@ private struct ClaudeCodeHooksSection: View {
             }
 
             Toggle("Chime when an agent finishes a task", isOn: $settings.agentChimeEnabled)
+
+            Picker("Show agent activity as", selection: $settings.agentDisplayStyle) {
+                ForEach(AgentDisplayStyle.allCases) { style in
+                    Label(style.displayName, systemImage: style.symbolName).tag(style)
+                }
+            }
+            Text(settings.agentDisplayStyle.summary)
+                .font(.callout)
+                .foregroundStyle(.secondary)
+
+            PermissionModeRows()
         } header: {
             Text("Coding Agent Hooks (Claude Code & Codex)")
         } footer: {
             Text("""
-            Installing adds two hooks (permission requests and task-finished) to the agent's config, saving a backup next to it (…notchdeck-backup); nothing else in the file changes. \
-            Claude Code: ~/.claude/settings.json (HTTP hooks). Codex: ~/.codex/hooks.json (a curl command per hook). Codex then asks you to trust new hooks once: run /hooks in Codex and trust both NotchDeck hooks. \
+            Installing adds NotchDeck's hooks to the agent's config: permission requests, task finished, and live activity (prompt sent, tool started / finished, session start / end, which answer instantly and never change what the agent does). A backup is saved next to the file (…notchdeck-backup); nothing else in it changes. \
+            Claude Code: ~/.claude/settings.json (HTTP hooks). Codex: ~/.codex/hooks.json (a curl command per hook). Codex then asks you to trust new hooks once: run /hooks in Codex and trust the NotchDeck hooks. \
             If NotchDeck isn't running, or you don't answer within 2 minutes, the agent just asks in the terminal as usual. Nothing is ever approved automatically. Takes effect in new sessions.
             """)
             .font(.callout)
@@ -291,6 +302,51 @@ private struct ClaudeCodeHooksSection: View {
         case .running: .green
         case .stopped: .secondary
         case .failed: .red
+        }
+    }
+}
+
+/// The permission mode new Claude Code / Codex sessions start in (written to their own config files).
+private struct PermissionModeRows: View {
+    @Environment(AgentHookStore.self) private var hooks
+
+    var body: some View {
+        LabeledContent("Claude Code starts in") {
+            Picker("Claude Code starts in", selection: Binding(
+                get: { hooks.claudeDefaultMode },
+                set: { if let mode = $0 { hooks.setClaudeDefaultMode(mode) } }
+            )) {
+                ForEach(ClaudePermissionMode.allCases) { Text($0.displayName).tag(Optional($0)) }
+                if hooks.claudeDefaultMode == nil {
+                    Text("Other (\(hooks.claudeDefaultModeRaw ?? "custom"))").tag(ClaudePermissionMode?.none)
+                }
+            }
+            .labelsHidden()
+            .fixedSize()
+        }
+        .help(hooks.claudeDefaultMode?.summary ?? "Set in ~/.claude/settings.json to a mode NotchDeck doesn't offer.")
+        LabeledContent("Codex starts in") {
+            Picker("Codex starts in", selection: Binding(
+                get: { hooks.codexDefaultMode },
+                set: { if let mode = $0 { hooks.setCodexDefaultMode(mode) } }
+            )) {
+                ForEach(CodexPermissionMode.allCases) { Text($0.displayName).tag(Optional($0)) }
+                if hooks.codexDefaultMode == nil {
+                    Text("Other (custom settings)").tag(CodexPermissionMode?.none)
+                }
+            }
+            .labelsHidden()
+            .fixedSize()
+        }
+        .help(hooks.codexDefaultMode?.summary ?? "~/.codex/config.toml has a custom approval / sandbox combination.")
+        Text("""
+        The mode new sessions start in (Claude Code: permissions.defaultMode in ~/.claude/settings.json; Codex: approval_policy, sandbox_mode and approvals_reviewer in ~/.codex/config.toml, backed up first). \
+        A running Claude Code session can also switch when you answer a request: the ⋯ button on the card → "Allow, then switch to…".
+        """)
+            .font(.callout)
+            .foregroundStyle(.secondary)
+        if let error = hooks.modeError {
+            Text(error).font(.callout).foregroundStyle(.red)
         }
     }
 }
@@ -365,6 +421,7 @@ private struct AgentHookRow: View {
 private struct UsageDisplaySection: View {
     @Environment(SettingsStore.self) private var settings
     @Environment(AgentHookStore.self) private var agentHooks
+    @Environment(UsageStore.self) private var usage
 
     var body: some View {
         @Bindable var settings = settings
@@ -392,6 +449,28 @@ private struct UsageDisplaySection: View {
             }
             if let error = agentHooks.statusLineError {
                 Text(error).font(.callout).foregroundStyle(.red)
+            }
+            LabeledContent {
+                Toggle("Live plan usage from your Claude sign-in", isOn: Binding(
+                    get: { settings.claudeLiveUsageEnabled },
+                    set: { settings.claudeLiveUsageEnabled = $0; usage.claudeLiveUsageToggled() }
+                ))
+                .labelsHidden()
+            } label: {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("Live plan usage from your Claude sign-in")
+                    Text("""
+                    Asks Anthropic for your 5-hour and weekly usage (what /usage shows) when you click the Usage tab, at most once a minute. \
+                    Works in Claude Code's VS Code extension too. It uses the sign-in Claude Code keeps in your keychain, so macOS asks once \
+                    whether NotchDeck may read “Claude Code-credentials” (choose Always Allow). Read-only and kept in memory: never saved, never renewed.
+                    """)
+                        .font(.callout)
+                        .foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+            }
+            if settings.claudeLiveUsageEnabled, let error = usage.liveUsageError {
+                Text(error).font(.callout).foregroundStyle(.orange)
             }
             LabeledContent("Sources") {
                 HStack(spacing: 14) {

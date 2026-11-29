@@ -35,6 +35,12 @@ struct CollapseBehaviorTests {
             return CGPoint(x: shape.midX, y: shape.midY)
         }
 
+        /// On the collapsed notch (the hover zone).
+        var notchCenter: CGPoint {
+            let zone = controller.model.geometry.interactionZone(for: .collapsed)
+            return CGPoint(x: zone.midX, y: zone.midY)
+        }
+
         var outside: CGPoint {
             let screen = controller.model.geometry.screenFrame
             return CGPoint(x: screen.midX, y: screen.minY + 40)
@@ -217,6 +223,136 @@ struct CollapseBehaviorTests {
         h.controller.model.onTap()
         h.move(to: h.outside)
         try await h.expectStaysOpen()
+        h.controller.handleMouseDown(at: h.outside)
+        #expect(h.controller.model.state == .collapsed)
+    }
+
+    // MARK: Spaces / Mission Control
+
+    @Test func spaceSwitchClosesAndWaitsForAFreshHover() async throws {
+        let h = try Harness()
+        defer { h.tearDown() }
+        h.container.settings.hoverDelayMilliseconds = 0
+        h.controller.model.onTap()
+        #expect(h.controller.model.state == .expanded)
+
+        h.controller.collapseForWorkspaceChange()
+        #expect(h.controller.model.state == .collapsed)
+        // The pointer is still on the notch: it must not spring open again by itself.
+        h.move(to: h.notchCenter)
+        h.move(to: h.notchCenter)
+        #expect(h.controller.model.state == .collapsed)
+        // Leaving and coming back opens it as usual.
+        h.move(to: h.outside)
+        h.move(to: h.notchCenter)
+        #expect(h.controller.model.state == .expanded)
+    }
+
+    @Test func hoverDoesNothingDuringMissionControl() async throws {
+        let h = try Harness()
+        defer { h.tearDown() }
+        h.container.settings.hoverDelayMilliseconds = 0
+        h.move(to: h.outside)
+        h.controller.isMissionControlActive = true
+        h.move(to: h.notchCenter)
+        #expect(h.controller.model.state == .collapsed)
+        h.controller.isMissionControlActive = false
+        h.move(to: h.outside)
+        h.move(to: h.notchCenter)
+        #expect(h.controller.model.state == .expanded)
+    }
+
+    // MARK: Dropdown menus
+
+    @Test func anOpenDropdownDoesntCountAsLeaving() async throws {
+        let h = try Harness()
+        defer { h.tearDown() }
+        h.controller.model.onTap()
+        h.controller.menuTrackingChanged(isOpen: true)      // e.g. the permission-mode or audio-output menu
+        h.move(to: h.outside)                                // its lower items hang below the notch
+        h.controller.handleMouseDown(at: h.outside)          // clicking one of them
+        try await h.expectStaysOpen()
+        h.controller.menuTrackingChanged(isOpen: false)      // picked: the pointer is still down there
+        h.move(to: h.outside)
+        try await h.expectStaysOpen()
+        h.move(to: h.inside)                                 // back on the notch: normal again
+        h.move(to: h.outside)
+        try await h.expectCollapses()
+    }
+
+    @Test func aClickOutsideStillClosesAfterADropdown() async throws {
+        let h = try Harness()
+        defer { h.tearDown() }
+        h.controller.model.onTap()
+        h.controller.menuTrackingChanged(isOpen: true)
+        h.controller.menuTrackingChanged(isOpen: false)
+        h.controller.handleMouseDown(at: h.outside)
+        #expect(h.controller.model.state == .collapsed)
+    }
+
+    @Test func answeringClosesWithoutSpringingBackOpen() async throws {
+        let h = try Harness()
+        defer { h.tearDown() }
+        h.container.settings.hoverDelayMilliseconds = 0
+        h.controller.expandPinned(showing: .agentHooks)       // what presentApproval does (no keyboard focus)
+        #expect(!h.controller.panel.isKeyWindow)
+        h.move(to: h.notchCenter)                             // the pointer happens to be on the notch
+        h.controller.collapseAfterApprovalAnswered()          // the last request was answered
+        #expect(h.controller.model.state == .collapsed)
+        h.move(to: h.notchCenter)
+        #expect(h.controller.model.state == .collapsed)       // no immediate re-open under the pointer
+        h.move(to: h.outside)
+        h.move(to: h.notchCenter)
+        #expect(h.controller.model.state == .expanded)        // a fresh hover opens it as usual
+        // Another tab showing: answering elsewhere doesn't close what you're looking at.
+        h.controller.model.selectedModule = .calendar
+        h.controller.collapseAfterApprovalAnswered()
+        #expect(h.controller.model.state == .expanded)
+    }
+
+    // MARK: A waiting agent request keeps the notch open
+
+    @Test func waitingRequestKeepsTheNotchOpenUntilAnswered() async throws {
+        let h = try Harness()
+        defer { h.tearDown() }
+        let hooks = h.container.services.agentHooks
+        let settings = h.container.settings
+        settings.agentServerPort = Int.random(in: 51_000...59_000)
+        settings.agentChimeEnabled = false
+        hooks.setActive(true)
+        defer { hooks.setActive(false) }
+        for _ in 0..<600 {
+            if case .running = hooks.serverState { break }
+            if case .failed = hooks.serverState { settings.agentServerPort = Int.random(in: 51_000...59_000) }
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        let port = settings.agentServerPort
+        let token = settings.agentHookToken
+        let body = try JSONSerialization.data(withJSONObject: [
+            "hook_event_name": "PermissionRequest", "session_id": "s", "cwd": "/tmp/p",
+            "tool_name": "Bash", "tool_input": ["command": "npm run build"],
+        ])
+        let request = Task.detached {
+            var request = URLRequest(url: URL(string: "http://127.0.0.1:\(port)/notchdeck/permission-request")!)
+            request.httpMethod = "POST"
+            request.timeoutInterval = 30
+            request.setValue(token, forHTTPHeaderField: "X-NotchDeck-Token")
+            request.httpBody = body
+            _ = try? await URLSession.shared.data(for: request)
+        }
+        for _ in 0..<300 where hooks.pending.isEmpty { try await Task.sleep(for: .milliseconds(10)) }
+        #expect(!hooks.pending.isEmpty)
+
+        h.controller.transition(to: .expanded)
+        #expect(h.controller.holdsOpenForApproval)
+        h.controller.handleMouseDown(at: h.outside)          // a click elsewhere (an alert, another app)
+        h.controller.collapseForWorkspaceChange()            // a Space switch / Mission Control
+        h.move(to: h.outside)                                // the pointer leaving
+        try await h.expectStaysOpen()
+
+        hooks.deny()
+        _ = await request.value
+        #expect(!h.controller.holdsOpenForApproval)
         h.controller.handleMouseDown(at: h.outside)
         #expect(h.controller.model.state == .collapsed)
     }

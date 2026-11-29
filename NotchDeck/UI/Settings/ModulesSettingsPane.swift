@@ -217,6 +217,11 @@ private struct CalendarModuleSettings: View {
                     Spacer()
                     Toggle("Include all-day events", isOn: $settings.calendarShowsAllDay)
                 }
+                Picker("Layout", selection: $settings.calendarLayout) {
+                    ForEach(CalendarLayout.allCases) { Text($0.displayName).tag($0) }
+                }
+                .pickerStyle(.segmented)
+                .help("List + month calendar shows the upcoming list beside a month grid: today in red, a dot under days with events. Click a day to list its events.")
                 HStack {
                     Text(calendarSummary)
                         .font(.callout)

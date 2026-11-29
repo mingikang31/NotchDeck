@@ -8,7 +8,9 @@ final class NotchWindowController {
     private var controllers: [CGDirectDisplayID: NotchPanelController] = [:]
     private var eventMonitors: [Any] = []
     private var screenObserver: NSObjectProtocol?
+    private var menuObservers: [NSObjectProtocol] = []
     private let dragMonitor = DragSessionMonitor()
+    private let workspaceMonitor = WorkspaceTransitionMonitor()
     private let logger = Logger(subsystem: "com.notchdeck.NotchDeck", category: "Windowing")
 
     private var settings: SettingsStore { services.settings }
@@ -35,6 +37,27 @@ final class NotchWindowController {
         ) { [weak self] _ in
             MainActor.assumeIsolated { self?.rebuildPanels() }
         }
+        // Space switches / Mission Control: an open notch gets out of the way (a waiting approval stays).
+        workspaceMonitor.onSpaceChanged = { [weak self] in
+            self?.logger.debug("Space changed")
+            self?.controllers.values.forEach { $0.collapseForWorkspaceChange() }
+        }
+        workspaceMonitor.onMissionControlChanged = { [weak self] active in
+            self?.logger.debug("Mission Control \(active ? "opened" : "closed", privacy: .public)")
+            for controller in self?.controllers.values.map({ $0 }) ?? [] {
+                controller.isMissionControlActive = active
+                controller.collapseForWorkspaceChange()
+            }
+        }
+        workspaceMonitor.start()
+        // Dropdowns in the open notch (Menu → NSMenu) hang below it: don't treat their items as "outside".
+        for (name, isOpen) in [(NSMenu.didBeginTrackingNotification, true), (NSMenu.didEndTrackingNotification, false)] {
+            menuObservers.append(NotificationCenter.default.addObserver(forName: name, object: nil, queue: .main) { [weak self] _ in
+                MainActor.assumeIsolated {
+                    self?.controllers.values.forEach { $0.menuTrackingChanged(isOpen: isOpen) }
+                }
+            })
+        }
         observeContinuously({ [weak self] in
             "\(self?.settings.displayPolicy.rawValue ?? "")|\(self?.settings.sizePreset.rawValue ?? "")"
         }) { [weak self] _ in
@@ -44,6 +67,9 @@ final class NotchWindowController {
 
     func stop() {
         dragMonitor.stop()
+        workspaceMonitor.stop()
+        menuObservers.forEach(NotificationCenter.default.removeObserver)
+        menuObservers.removeAll()
         eventMonitors.forEach(NSEvent.removeMonitor)
         eventMonitors.removeAll()
         if let screenObserver { NotificationCenter.default.removeObserver(screenObserver) }
@@ -56,8 +82,10 @@ final class NotchWindowController {
     func rebuildPanels() {
         let targets = targetScreens()
         let targetIDs = Set(targets.compactMap(\.displayID))
+        var closedApprovalCard = false
 
         for (id, controller) in controllers where !targetIDs.contains(id) {
+            closedApprovalCard = closedApprovalCard || controller.holdsOpenForApproval
             controller.close()
             controllers[id] = nil
         }
@@ -67,9 +95,15 @@ final class NotchWindowController {
             if let existing = controllers[id] {
                 existing.update(screen: screen)
             } else {
-                controllers[id] = NotchPanelController(screen: screen, displayID: id, services: services)
+                let controller = NotchPanelController(screen: screen, displayID: id, services: services)
+                controller.isMissionControlActive = workspaceMonitor.isMissionControlActive
+                controllers[id] = controller
                 logGeometry(for: screen)
             }
+        }
+        // The display showing a waiting request went away: show it on one that's still here.
+        if closedApprovalCard, !services.agentHooks.pending.isEmpty, !isAnyExpanded {
+            showAgentApproval()
         }
     }
 
@@ -144,11 +178,18 @@ final class NotchWindowController {
         controllers.values.forEach { $0.collapse(ifShowing: module) }
     }
 
+    func collapseAfterApprovalAnswered() {
+        controllers.values.forEach { $0.collapseAfterApprovalAnswered() }
+    }
+
     func collapseAll() {
         controllers.values.forEach { $0.transition(to: .collapsed) }
     }
 
     var isAnyExpanded: Bool { controllers.values.contains(where: \.isExpanded) }
+
+    /// An approval card is on screen (the global ⌘↩ / ⌘⇧↩ shortcuts are active only then).
+    var isShowingApprovalCard: Bool { controllers.values.contains(where: \.isShowingApproval) }
 
     private func activeController() -> NotchPanelController? {
         if settings.displayPolicy == .followActiveScreen { rebuildPanels() }

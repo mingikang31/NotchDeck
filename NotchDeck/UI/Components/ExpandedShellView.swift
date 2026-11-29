@@ -9,6 +9,7 @@ struct ExpandedShellView: View {
     @Environment(LicenseManager.self) private var license
     @Environment(SettingsStore.self) private var settings
     @Environment(\.settingsOpener) private var settingsOpener
+    @Environment(AgentHookStore.self) private var agentHooks
 
     var body: some View {
         let tokens = themeEngine.tokens
@@ -18,7 +19,14 @@ struct ExpandedShellView: View {
         let selected = Self.resolvedSelection(model.selectedModule, enabled: modules)
         // Content-fitted modules (System) are laid out at their natural height and measured, so the
         // notch hugs them with no empty space below.
-        let fitsContent = license.isUnlocked && selected.map(ExpandedLayout.contentFittedModules.contains) == true
+        let options = ExpandedLayout.Options(
+            agentStyle: settings.agentDisplayStyle,
+            calendarShowsMonth: settings.calendarLayout == .agendaWithMonth,
+            approvalNeedsRoom: agentHooks.current?.preview.needsRoom ?? false
+        )
+        let fitsContent = license.isUnlocked && selected.map {
+            ExpandedLayout.fitsContent($0, hasPendingApproval: !agentHooks.pending.isEmpty, options: options)
+        } == true
 
         VStack(alignment: .leading, spacing: 12) {
             HStack(spacing: 10) {
@@ -100,6 +108,7 @@ struct ExpandedShellView: View {
         case .worldClock: WorldClockModuleView(tokens: tokens)
         case .usage: UsageModuleView(tokens: tokens)
         case .commandRunner: TerminalModuleView(tokens: tokens)
+        case .stickies: StickiesModuleView(tokens: tokens)
         }
     }
 }

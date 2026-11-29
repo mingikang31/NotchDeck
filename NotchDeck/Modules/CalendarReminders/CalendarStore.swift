@@ -58,6 +58,12 @@ final class CalendarStore {
     private(set) var events: [UpcomingEvent] = []
     private(set) var calendars: [CalendarInfo] = []
     private(set) var lastRefreshed: Date?
+    /// Month grid (List + month layout): the month shown and the days in it that have events.
+    private(set) var displayedMonth: Date?
+    private(set) var daysWithEvents: Set<Date> = []
+    /// The day clicked in the month grid, with its events (nil = the upcoming list).
+    private(set) var selectedDay: Date?
+    private(set) var selectedDayEvents: [UpcomingEvent] = []
 
     @ObservationIgnored private var store = EKEventStore()
     @ObservationIgnored private let settings: SettingsStore
@@ -269,6 +275,69 @@ final class CalendarStore {
             .prefix(Self.maximumEvents)
             .map(Self.makeEvent)
         lastRefreshed = now
+        if let displayedMonth { loadMonth(containing: displayedMonth) }
+        if let selectedDay { selectDay(selectedDay) }
+    }
+
+    // MARK: Month grid
+
+    /// The calendars the user shows (Settings → Modules → Calendar).
+    private var selectedCalendars: [EKCalendar] {
+        let hidden = settings.hiddenCalendarIDs
+        return store.calendars(for: .event).filter { !hidden.contains($0.calendarIdentifier) }
+    }
+
+    private func matchingEvents(from start: Date, to end: Date) -> [EKEvent] {
+        let calendars = selectedCalendars
+        guard access == .granted, !calendars.isEmpty else { return [] }
+        let showsAllDay = settings.calendarShowsAllDay
+        return store.events(matching: store.predicateForEvents(withStart: start, end: end, calendars: calendars))
+            .filter { event in
+                event.status != .canceled
+                    && (showsAllDay || !event.isAllDay)
+                    && event.attendees?.first(where: \.isCurrentUser)?.participantStatus != .declined
+            }
+    }
+
+    /// Marks the days of `month`'s month that have events (one EventKit query for the whole month).
+    func loadMonth(containing month: Date, calendar: Calendar = .current) {
+        guard let interval = calendar.dateInterval(of: .month, for: month) else { return }
+        displayedMonth = interval.start
+        var days = Set<Date>()
+        for event in matchingEvents(from: interval.start, to: interval.end) {
+            days.formUnion(Self.days(spannedBy: event.startDate, end: event.endDate, isAllDay: event.isAllDay,
+                                     within: interval, calendar: calendar))
+        }
+        if days != daysWithEvents { daysWithEvents = days }
+    }
+
+    /// Start-of-day dates an event covers inside `interval` (an end exactly at midnight doesn't count).
+    static func days(spannedBy start: Date, end: Date, isAllDay: Bool, within interval: DateInterval, calendar: Calendar) -> Set<Date> {
+        var days = Set<Date>()
+        let lastMoment = max(start, end.addingTimeInterval(-1))
+        var day = calendar.startOfDay(for: max(start, interval.start))
+        let stop = min(lastMoment, interval.end.addingTimeInterval(-1))
+        while day <= stop {
+            days.insert(day)
+            guard let next = calendar.date(byAdding: .day, value: 1, to: day) else { break }
+            day = next
+        }
+        return days
+    }
+
+    /// Shows one day's events in the list (nil goes back to upcoming events).
+    func selectDay(_ day: Date?, calendar: Calendar = .current) {
+        guard let day else {
+            selectedDay = nil
+            selectedDayEvents = []
+            return
+        }
+        let start = calendar.startOfDay(for: day)
+        guard let end = calendar.date(byAdding: .day, value: 1, to: start) else { return }
+        selectedDay = start
+        selectedDayEvents = matchingEvents(from: start, to: end)
+            .sorted { lhs, rhs in lhs.isAllDay != rhs.isAllDay ? lhs.isAllDay : lhs.startDate < rhs.startDate }
+            .map(Self.makeEvent)
     }
 
     func setCalendar(_ id: String, visible: Bool) {

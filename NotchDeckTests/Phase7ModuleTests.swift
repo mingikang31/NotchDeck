@@ -712,7 +712,7 @@ struct Phase7LayoutTests {
         #expect(NotchModule.worldClock.isAvailable && NotchModule.usage.isAvailable && NotchModule.commandRunner.isAvailable)
         // New modules are appended (enabled) to an older saved tab order.
         let reconciled = ModuleConfiguration.reconciled([ModuleConfiguration(module: .media, isEnabled: true)])
-        #expect(reconciled.last?.module == .commandRunner)
+        #expect(reconciled.last?.module == .stickies)
         let allEnabled = reconciled.allSatisfy { $0.isEnabled }
         #expect(allEnabled)
     }

@@ -4,16 +4,35 @@ The running notebook for this project: what exists, how to work it, what to watc
 what's next. Kept up to date as each phase lands. The full product spec is
 [`notchdeck_technical_specification.txt`](notchdeck_technical_specification.txt).
 
-_Last updated: 2026-11-26. **Paused here.** All seven phases are built and committed. The next session picks up
-either public distribution (Stripe, signing, updates) or feature work. Start with §0._
+_Last updated: 2026-11-28. All seven phases are built; the 2026-11-28 round fixed / added everything in the user's
+`bugs_to_fix.md` (see §0 and the log). Next: the user checks this round by hand, then distribution or more features.
+Start with §0._
 
 ---
 
 ## 0. Start here (handoff for the next session)
 
 **State of the project**
-- All roadmap phases (1–6) plus post-spec Phase 7 are built, tested and committed on `main`. **229 tests**,
-  all passing (`xcodebuild … test`, ~13 s). The user pushes to GitHub (`origin/main`) themselves; at the pause
+- All roadmap phases (1–6) plus post-spec Phase 7 are built, tested and committed on `main`. **273 tests**,
+  all passing (`xcodebuild … test`, ~18 s).
+- **2026-11-28 round (from the user's `bugs_to_fix.md`, untracked file in the repo root):** all six items built,
+  **not committed yet** (the user checks by hand first):
+  1. Space switches / Mission Control close the open notch, which then waits for a fresh hover (no re-open
+     glitch). Mission Control needs Accessibility (Settings → General → Behavior → *Mission Control*).
+  2. A waiting agent request keeps the notch open until answered; ⌘↩ / ⌘⇧↩ work from any app while the card
+     is on screen; permission modes for new sessions (Claude: Manual / Edit automatically / Plan / Auto;
+     Codex: Ask for approval / Approve for me / Full access) + "Allow, then switch this session to…".
+  3. Agents tab shows live progress / conversation (Progress, Conversation, Compact styles), Notchnook-like.
+  4. New **Stickies** module (carousel, saved notes).
+  5. Calendar: optional *List + month calendar* layout (the old list stays the default).
+  6. Usage: logs re-read only when the Usage tab is clicked (no polling); live Claude plan % kept across
+     relaunches; the status line was connected for the user (see log 2026-11-28).
+  Follow-ups the same day: dropdowns (permission modes, audio output) no longer close the notch; Calendar month
+  layout got a Today button and "SAT NOV 28" (no week number); key hints under Deny / Always / Allow; requests
+  answered in VS Code's own dialog now close the card; stale Claude plan numbers are labeled "last known".
+  Then (user-approved): **live Claude plan % from Claude Code's sign-in** (keychain → Anthropic's usage endpoint),
+  turned on for the user; and the collapse after answering a card by keyboard was smoothed (the card no longer
+  takes keyboard focus; Esc / ⌘↩ / ⌘⇧↩ are system-wide while it shows). The user pushes to GitHub (`origin/main`) themselves; at the pause
   it was in sync through commit `d1facbb`. Don't push unless the user asks.
 - The user runs NotchDeck day to day on this Mac. For personal use, `./Scripts/install-local.sh` builds an
   optimized copy and installs it in `/Applications` (§2).
@@ -47,11 +66,15 @@ either public distribution (Stripe, signing, updates) or feature work. Start wit
 - They prefer measured fixes (root cause + evidence) over guesses, and want CPU / memory kept minimal.
 
 **Open items not yet confirmed by the user**
+- Everything from the 2026-11-28 round (§8 lists what to try). In particular: Mission Control closing the notch
+  (after allowing Accessibility for the rebuilt app), ⌘↩ from the terminal while a card shows, Progress view with a
+  real Claude Code session, Codex activity (Codex asks to trust the new hooks once: `/hooks`), Stickies scrolling
+  with trackpad and mouse, month grid, Usage refresh-on-click.
 - Terminal: typing across several commands (focus restoration fix), New Session button, look.
 - Camera light turning off immediately when leaving Mirror.
 - Bluetooth connection pill (after the AirPods crash fix) and battery levels.
-- Live Claude Code plan usage: requires the user to click Settings → AI & Agents → Usage → **Connect** once;
-  then check the Usage tab shows the real session / weekly %.
+- Live Claude Code plan usage: the status line is now connected; check the Usage tab shows the real session /
+  weekly % after the next Claude Code reply.
 - API key row layout (name left, hint inside the field), System Monitor color picker.
 - Background "pulse" on the System tab (likely fixed by not re-setting the glass material; not seen on screen).
 
@@ -71,6 +94,7 @@ either public distribution (Stripe, signing, updates) or feature work. Start wit
 | R | Public release: Developer ID, notarization, Stripe licensing, Sparkle feed, website | ⏸ Planned (`distribution.md`, local only) |
 | ✗ | Menu bar overflow drawer | Not built: macOS 27 already has it (see §4) |
 | + | System Monitor tab (CPU / GPU / memory, asitop/macmon-style), requested 2026-11-26 | ✅ Done (styles approved) |
+| B | 2026-11-28 round (`bugs_to_fix.md`): Spaces / Mission Control collapse, approval priority + modes, live agent Progress / Conversation views, Stickies, month calendar, on-demand Usage | ✅ Built, awaiting the user's check |
 
 ---
 
@@ -137,6 +161,14 @@ Or open `NotchDeck.xcodeproj` in Xcode and press ⌘R / ⌘U. New `.swift` files
   - **When pointer-exit doesn't close it (on purpose):** opened by a *shortcut* (⌃⌥N, Open AI Chat, Open File
     Tray, Toggle Camera Mirror) or an approval card. It stays until you press the shortcut again or click
     outside. A *module* shortcut's hold ends as soon as you click a different tab; ⌃⌥N's hold covers every tab.
+  - **A waiting agent request holds it open** (2026-11-28): clicks elsewhere, the pointer leaving, Space switches,
+    Mission Control and display changes don't close it until you answer (Esc denies; ⌃⌥N still closes it; the
+    ⋯ menu has "Answer in the terminal instead"). If its display disappears it reopens on another one.
+  - **Space switches / Mission Control close it** (2026-11-28), and it stays closed until the pointer leaves the
+    notch and hovers it again (so it doesn't spring back open under a pointer that's still there). Hovering the top
+    edge during Mission Control does nothing. Space switches need no permission; Mission Control needs
+    Accessibility (Settings → General → Behavior → *Mission Control* → Allow Accessibility…), because macOS only
+    announces it to apps with that permission (the Dock's `AXExposeShowAllWindows` / `…Exit` notifications).
   - It also stays open while a text field holds **unsent text** (a chat draft, a to-do being typed). Once the
     field is empty (sent / cleared), moving away closes it again.
 - **Shortcut hints follow your settings:** the chat's "… opens this chat from anywhere" names whatever key
@@ -291,7 +323,7 @@ Pass after `--args` with `open`, or as launch arguments in the Xcode scheme:
 | `-notchdeck.debug.startExpanded YES` | Opens the notch (pinned) right after launch |
 | `-notchdeck.debug.showsGeometryOutline YES` | Shows the red alignment outline |
 | `-notchdeck.debug.ephemeralSecureStore YES` | Debug only: keeps license/API keys in memory, so no Keychain prompts. The trial restarts every launch. |
-| `-notchdeck.theme frostedGlass` | Any setting key can be overridden this way |
+| `-notchdeck.theme frostedGlass` | Any setting key can be overridden this way (text values only: numbers like `notchdeck.agentServerPort` arrive as text and are ignored) |
 
 ### Licensing in development
 
@@ -514,6 +546,13 @@ which gives the app a **stable identity across every version and update**.
 - Fixed after first use: recurring events share one EventKit identifier across occurrences, which made SwiftUI drop
   rows; occurrences now get unique IDs. The first build also capped the notch list at 3 rows and 36 hours.
 - **Reminders aren't integrated yet** (spec §3.6 mentions them; Phase 3 scope was the Calendar banner).
+- **List + month calendar** (2026-11-28, Settings → Modules → Calendar → Layout; the plain list stays the default):
+  the list on the left with a "SAT NOV 28" header and a **Today** button (back to today's events + this month; dimmed
+  when already there; the week number was removed at the user's request), a month grid on the right (today in red,
+  weekends dimmed, a dot under days with events, ‹ › to change month, the month name returns to today). Clicking a
+  day lists that day's events (one EventKit query for the day; "‹ Upcoming" goes back). Dots come from one
+  EventKit query per displayed month, re-run on every calendar refresh. The notch hugs this layout's height
+  (content-fitted). Week starts on the system's first weekday.
 
 ### AI Chat
 - **API calls are BYOK** (your keys, your bill). Keys live only in the Keychain. With the
@@ -582,8 +621,12 @@ which gives the app a **stable identity across every version and update**.
   **Needs update**; click it to rewrite the URL.
 - **Takes effect in new sessions** (the agents read hooks at session start). It applies to **every** session of
   that agent on this Mac, including Claude Code inside VS Code.
-- **Approval card keyboard:** when a card appears, the notch **takes keyboard focus** (without switching apps:
-  your terminal or editor stays the frontmost app) so Esc / ⌘↩ / ⌘⇧↩ work immediately. Keystrokes typed
+- **Approval card keyboard (changed 2026-11-28):** the card **no longer takes keyboard focus**. While a card is
+  on screen, Esc / ⌘↩ / ⌘⇧↩ are system-wide hotkeys (registered only then), so you keep typing in your app.
+  Taking focus meant handing it back on collapse by hiding and re-showing the panel, which made the collapse after
+  answering stutter (reported by the user); a pointer resting on the notch could also re-open it right away, so
+  after the last answer the notch waits for a fresh hover. Older notes, kept for history: when a card appeared,
+  the notch took keyboard focus so Esc / ⌘↩ / ⌘⇧↩ worked immediately. Keystrokes typed
   meanwhile go to the card, not your terminal; focus returns where it was once the last request is answered.
   Plain Return does nothing, so a stray Return can't approve. The keys are handled by NotchDeck directly
   (a key monitor), because SwiftUI shortcuts and Escape didn't reliably reach the non-activating panel: the
@@ -593,6 +636,50 @@ which gives the app a **stable identity across every version and update**.
   so the rule lands where Claude Code proposed (usually the project's local settings).
 - **Diff preview** shows the changed lines between `old_string` and `new_string` with 2 lines of context;
   it's a preview, not a full diff of the file.
+- **Live activity (2026-11-28).** The installer also adds `UserPromptSubmit`, `PreToolUse`, `PostToolUse`
+  (matcher `*`), `SessionStart` and `SessionEnd` hooks to `/notchdeck/event` (`/notchdeck/codex/event` for Codex,
+  whose curl gets `-o /dev/null` so it can never print a decision). They're answered immediately with an empty
+  body, so they never change what the agent does. `PostToolUseFailure` is deliberately not installed (older
+  Claude Code versions might reject an unknown event in settings). Hooks installed by an older NotchDeck (same
+  port + token, only missing these events) are **upgraded automatically when the module starts** (backup first,
+  logged in the tab's Recent list); nothing is upgraded from tests or the Settings pane.
+  - `AgentSessionStore` keeps up to 8 sessions (6 h; ended ones 30 min). Hooks set the phase instantly
+    (thinking / running a tool / waiting for approval / finished). Conversation content (prompts, replies,
+    thinking, tool calls with ✓/✗) is read from the session's transcript (`transcript_path`: Claude Code's
+    `~/.claude/projects/…jsonl`, Codex's rollout file): last 768 KB only, parsed off the main thread, debounced
+    200 ms, and **only while the Agents tab is on screen** (otherwise the session is marked and re-read when the
+    tab opens). Titles: Claude's `ai-title` / `custom-title` lines, Codex's `~/.codex/session_index.jsonl`.
+    Sub-agent (sidechain) and meta lines are skipped. Pressing Esc in Claude Code sends no hook, so a session
+    with no hook for 15 min shows as idle.
+  - **Styles** (header buttons or Settings → AI & Agents): *Progress* (Notchnook-like: agent + session title,
+    steps ✓ / ▶ running / ✋ waiting / "Thinking…", and the latest message or the waiting request in a bubble;
+    the notch hugs it, and grows tall only for a diff / file preview), *Conversation* (chat bubbles + inline
+    thinking / tools, request pinned below), *Compact* (the original card + status). Several sessions → a picker.
+- **Permission modes (2026-11-28).** Shield menu in the Agents header, or Settings → AI & Agents:
+  - Claude Code → `permissions.defaultMode` in `~/.claude/settings.json`: Manual = `default` (key removed),
+    Edit automatically = `acceptEdits`, Plan = `plan`, Auto = `auto` (Claude Code 2.1.266 accepts `acceptEdits,
+    auto, bypassPermissions, default, dontAsk, plan`, with `manual` as an alias of `default`).
+  - Codex → `~/.codex/config.toml` top-level keys (edited line by line, comments and tables untouched, backup
+    first): Ask for approval = `on-request` + `workspace-write` + `approvals_reviewer = "user"`; Approve for me =
+    the same with `approvals_reviewer = "auto_review"` (Codex's `--approve-for-me`); Full access = `never` +
+    `danger-full-access`. Values were read from the Codex CLI bundled in ChatGPT.app (0.171).
+  - The running Claude Code session can switch too: the card's ⋯ → "Allow, then switch this session to…" answers
+    with `updatedPermissions: [{type: setMode, mode, destination: session}]`. Codex has no such answer.
+- **Answered elsewhere (2026-11-28).** In VS Code, Claude Code runs the PermissionRequest hook *alongside* its
+  own dialog and, when you answer the dialog, just ignores the hook's result; it doesn't close the HTTP request, so
+  the card used to wait for the 2-minute hand-back. NotchDeck now closes it (empty answer, logged "Allowed / Denied
+  / Answered in Claude Code") when: a `PostToolUse` for the same session + tool + input arrives (allowed); the
+  session's `Stop` / `UserPromptSubmit` / `SessionEnd` arrives; or the transcript (watched with a DispatchSource
+  file watcher, no polling) gets the result for the matching tool call: the request carries no `tool_use_id`, so
+  it's matched by tool name + exact input, ignoring identical earlier calls that already had results. A denial
+  writes "The user doesn't want to proceed…" right away; an allowed long-running command (a build) only shows when
+  it finishes. Codex: hooks only (no transcript matching).
+- **Key hints:** each card button shows its key underneath (esc / ⌘⇧↩ / ⌘↩).
+- **Card keys from any app (2026-11-28).** While a card is on screen, ⌘↩ / ⌘⇧↩ are registered as global hotkeys
+  (KeyboardShortcuts names `approvalCardApprove` / `approvalCardAlwaysAllow`, disabled before their handlers
+  exist and enabled only while a card is visible), so they work after you click back into the terminal. Esc stays
+  local (never grabbed from other apps). The card also re-takes keyboard focus whenever it reappears (hover, tab
+  click). Before, the keys only worked while the notch kept focus, and a click outside closed the card.
 
 ### System monitor
 - **Sources (all without admin rights):** CPU usage per core from `host_processor_info`; which cores are
@@ -667,8 +754,36 @@ which gives the app a **stable identity across every version and update**.
   OpenAI's input count and are split out; `rate_limits` for plan %). MCP config from `~/.claude.json`,
   `<project>/.mcp.json`, `~/.codex/config.toml`. Only usage fields are read; nothing leaves the Mac.
   Files are read incrementally (byte offsets); a cheap substring pre-filter skips the huge request lines.
-  First scan of this Mac's logs: 0.24 s; refreshes ~2 ms. Polls every 15 s only while Usage or Agent Hooks
-  is open, plus once when an agent task finishes.
+  First scan of this Mac's logs: 0.24 s; refreshes ~2 ms. **Since 2026-11-28 there's no polling:** the logs are
+  re-read when you click the Usage tab (or its ↻), and once per launch the first time usage is shown. Opening /
+  closing the notch and finished agent tasks don't trigger a scan.
+- **Plan % accuracy (checked 2026-11-28):** the numbers that went stale came from `~/.claude.json`'s
+  `cachedUsageUtilization`, which Claude Code only refreshes now and then (the hit-the-limit / reset times were right
+  because those come from `quotaLimits` in the transcripts). The live source is the status line, which wasn't
+  connected; it is now. Live snapshots are pushed after every Claude Code response (no scanning) and saved to
+  `Application Support/NotchDeck/claude-plan-live.json`, so a relaunch shows the last live numbers instead of the
+  stale cache (the newer of the two wins). Limitation: plan usage from claude.ai / the desktop app only shows up
+  after the next Claude Code response.
+  - **Rechecked later on 2026-11-28 (still wrong for the user):** no live snapshot ever arrived. The user works in
+    Claude Code's **VS Code extension**, which doesn't run custom status line commands (the CLI in a terminal
+    does). And Claude Code writes `cachedUsageUtilization` only after fetching `GET /api/oauth/usage`, which it
+    does when `/usage` is opened or a limit is hit (at most every 5 min; it ignores its own copy after 1 h:
+    constants `rxo = 300000`, `nxo = 3600000` in 2.1.266). Transcripts only carry `quotaLimits` when a limit is
+    hit. So in VS Code there is no passive live source. NotchDeck now treats plan numbers over an hour old as
+    "last known" (dimmed, amber note: run /usage in Claude Code to refresh), and the Agents strip hides them.
+  - **Live from Claude Code's sign-in (built 2026-11-28, the user approved it; off by default for others).**
+    `ClaudeUsageAPI`: reads the login-keychain item **"Claude Code-credentials"** (`{"claudeAiOauth": {accessToken,
+    expiresAt (ms), …}}`) with `SecItemCopyMatching`, then `GET https://api.anthropic.com/api/oauth/usage` with
+    `Authorization: Bearer …` + `anthropic-beta: oauth-2025-04-20` (exactly Claude Code's own /usage request,
+    verified in the 2.1.266 binary). Response = `{five_hour: {utilization, resets_at}, seven_day: …}`, the same
+    shape as the saved copy. Only on a Usage tab click (at most once a minute) or when the option is turned on.
+    The token is **read-only, in memory only** (never saved / logged), read once per launch and again only when it
+    expires or gets a 401; NotchDeck never refreshes it (that would rotate it and sign Claude Code out).
+    **Exception to "no alarming Keychain prompts", approved by the user:** macOS asks once per build (ad-hoc
+    builds look new) whether NotchDeck may read that item; choose Always Allow. Setting: AI & Agents → Usage →
+    *Live plan usage from your Claude sign-in* (`notchdeck.usage.claudeLiveFromSignIn`); the Usage tab also offers
+    "Get live Claude numbers…". The result is saved like a status-line snapshot (`claude-plan-live.json`,
+    percentages only). The status line stays useful for Claude Code in a terminal.
 - **AI Chat usage** comes from the API responses (Anthropic `message_start` / `message_delta` usage, Gemini
   `usageMetadata`, OpenAI-compatible `stream_options.include_usage`) and is saved to
   `Application Support/NotchDeck/usage-chat.json` (90 days).
@@ -710,6 +825,18 @@ which gives the app a **stable identity across every version and update**.
   the tab-switch fade) and the stop then queued behind any start in progress. Now the panel controller turns it
   off the moment Mirror stops being the visible tab (tab switch or collapse) and cancels a pending start.
 - Tab strip now scrolls sideways when the enabled modules don't fit (14 modules).
+
+### Stickies (2026-11-28)
+- Notes in `Application Support/NotchDeck/stickies.json` (Codable `StickyNote`: text, color, dates). Typing saves
+  600 ms after you pause and on quit (`flush()`); colors, adds and deletes save at once. Delete of a non-empty note
+  offers Undo.
+- Carousel: the middle note is a `TextEditor`, neighbors are previews (scaled, faded, masked at the edges); click a
+  neighbor to bring it to the middle. Scrolling uses a local `.scrollWheel` monitor (only while the tab is shown,
+  only over the carousel): trackpad deltas move the notes with your fingers and settle on the nearest note when
+  the gesture ends (rubber band at the ends; momentum ignored); a mouse wheel moves one note per click. While
+  typing, vertical scrolling over the middle note scrolls its text instead.
+- Editing a sticky doesn't hold the notch open (unlike a chat draft): it's already saved.
+- "+" makes the notch key and focuses the new note (the panel normally takes focus only on a text-field click).
 
 ### Performance and the glass / black notch (fixed 2026-11-26)
 - **Glass ↔ black flipping:** the collapsed notch on a real notch display was always pure black (to vanish into
@@ -780,6 +907,16 @@ which gives the app a **stable identity across every version and update**.
 - Under the full parallel test run the main thread is busy, and the 200 ms collapse can take ~0.6 s; tests
   wait for the state (up to 3 s) instead of sleeping a fixed time.
 - Known flaky (pre-existing): `requestIsWithdrawnWhenClaudeCodeHangsUp` failed once under load.
+- **Dropdowns (2026-11-28):** SwiftUI `Menu`s are NSMenus whose items hang below the notch; moving onto them
+  counted as leaving and closed it. `NSMenu.didBegin/EndTrackingNotification` now set `isMenuOpen` (no pointer-exit
+  or click-out collapse while open) and, after it closes with the pointer outside, `holdsUntilPointerReturns`
+  (pointer-exit waits until the pointer comes back inside once; a click outside still closes).
+- **2026-11-28:** `collapseForWorkspaceChange()` (Space switch / Mission Control) + `requiresFreshHover`;
+  `holdsOpenForApproval` blocks click-out / pointer-exit / workspace collapses while a request waits.
+  `WorkspaceTransitionMonitor` owns the NSWorkspace + Dock AX observers. Tests cover all three.
+- **Unit tests never touch the real agent configs (2026-11-28):** the test host's `DependencyContainer` gives the
+  hook store temp config URLs and a temp status-line script. Before, the collapse harness used the real
+  `~/.claude/settings.json`, and its random token would have been written into the real status-line script.
 
 ### Updates (Sparkle)
 - **Sparkle stays dormant** until `SPARKLE_FEED_URL` (https) and `SPARKLE_PUBLIC_ED_KEY` are set in
@@ -817,7 +954,7 @@ which gives the app a **stable identity across every version and update**.
 | Keychain (`com.notchdeck.NotchDeck` / `secrets`) | — | One item holding the trial/license record and API keys |
 | `distribution.md`, `business-and-taxes.md` | ❌ git-ignored (user's private planning notes) | Release plan; CA business / tax notes |
 | `~/Library/Application Support/NotchDeck/claude-statusline.sh` | — (outside repo, mode 700) | Status line script with the local hook token (only after Connect) |
-| `~/Library/Application Support/NotchDeck/` | — | todos.json, usage-chat.json, chat history, model catalog, tray staging |
+| `~/Library/Application Support/NotchDeck/` | — | todos.json, stickies.json, usage-chat.json, claude-plan-live.json, chat history, model catalog, tray staging |
 
 Never commit `.env`. The app binary contains only public keys; the master key and signing private key
 exist only in `.env` and Cloudflare secrets.
@@ -862,6 +999,11 @@ exist only in `.env` and Cloudflare secrets.
 - **Terminal** (Phase 7): real terminal (SwiftTerm 1.10.1, login shell in a PTY), New Session.
 - **Lyrics** (Phase 7): LRCLIB time-synced line under the collapsed notch, Bluetooth-delay compensated.
 - **Colors:** visualizer accent (+ Match Album Art) and System Monitor color, same palette.
+- **Agent activity** (2026-11-28): live Progress / Conversation / Compact views of Claude Code and Codex sessions,
+  permission modes for new sessions + switch-on-approve, global ⌘↩ while a card shows, approval keeps the notch open.
+- **Stickies** (2026-11-28): saved notes in a trackpad / mouse carousel, six colors, undo delete.
+- **Calendar month grid** (2026-11-28): optional List + month layout.
+- **Workspace awareness** (2026-11-28): Space switches / Mission Control close the notch until a fresh hover.
 
 ### Still needed (from the spec)
 - Media fallback for browsers/system audio (`mediaremote-adapter`), real audio-level visualizer (optional).
@@ -877,7 +1019,7 @@ exist only in `.env` and Cloudflare secrets.
 ```
 NotchDeck/                     app sources (synchronized folder)
   App/                         entry point, AppDelegate (menu bar), DependencyContainer
-  Core/Windowing/              NotchPanel, NotchGeometry, panel + multi-screen controllers
+  Core/Windowing/              NotchPanel, NotchGeometry, panel + multi-screen controllers, WorkspaceTransitionMonitor
   Core/Theme/                  ThemeEngine, NotchMaskShape, Frosted Glass bridge
   Core/Licensing/              LicenseManager, receipts, API client, Keychain, hardware ID
   Core/Persistence/            SettingsStore, preference types, API keys, launch at login
@@ -888,10 +1030,11 @@ NotchDeck/                     app sources (synchronized folder)
   Modules/FileTray/            FileTrayStore (bookmarks, staging, zip, AirDrop), views
   Modules/CalendarReminders/   CalendarStore (EventKit), MeetingLinkParser, views
   Modules/AIChat/              chat clients (Claude, Gemini, OpenAI-compatible), ModelCatalog, views
-  Modules/AgentHooks/          loopback HTTP server, hook installer, approval card
+  Modules/AgentHooks/          loopback HTTP server, hook installer, approval card, sessions + transcripts
+                               (AgentSessions), permission modes (AgentPermissionModes), views
   Modules/SystemMonitor/       sampler (host stats, IOKit, IOReport), store, views (4 overview styles)
   Modules/LiveActivities/      toast center, battery / Bluetooth / Downloads monitors, store, view
-  Modules/QuickUtilities/      Pomodoro, To-Dos, Clipboard, Camera Mirror (store + view each)
+  Modules/QuickUtilities/      Pomodoro, To-Dos, Clipboard, Camera Mirror, Stickies (store + view each)
   Modules/WorldClock/          city model + catalog, analog clock view
   Modules/Usage/               pricing table, Claude Code / Codex log readers, scanner + store, views
   Modules/CommandRunner/       Terminal tab (SwiftTerm session + view; folder name kept from the old runner)
@@ -916,8 +1059,20 @@ distribution.md, business-and-taxes.md   local-only planning notes (git-ignored)
 3. User: Stripe (test mode first), Cloudflare (`wrangler login`, D1, secrets, deploy), email provider, domain.
 4. Launch checklist (`distribution.md` Part 9): clean-Mac test, live purchase + refund, update 1.0.0 → 1.0.1.
 
-**Hands-on checks still open** (see §0): Terminal, camera light, Bluetooth pill, live Claude plan usage after
-Connect, API key rows, System Monitor color, System tab pulse.
+**Hands-on checks for the 2026-11-28 round** (run `./Scripts/install-local.sh` first; it's already installed once):
+1. Open the notch, then swipe up with three fingers (Mission Control) / Control-arrow to another Space: it closes
+   and only reopens after moving away and hovering again. Mission Control needs Settings → General → Behavior →
+   *Mission Control* → Allow Accessibility (re-allow after each rebuild; ad-hoc builds look new to macOS).
+2. Start a Claude Code task that asks permission: the card stays while you click elsewhere / switch Spaces; click
+   into the terminal and press ⌘↩ (approves). Try ⋯ → "Allow, then switch this session to Edit automatically".
+3. Agents tab: the three style buttons; Progress shows steps + "Thinking…" + the last message; shield menu sets
+   the start mode (check `~/.claude/settings.json` / `~/.codex/config.toml`). Codex: trust the new hooks (`/hooks`).
+4. Stickies tab: +, type, colors, trackpad swipe both directions, mouse wheel, delete + Undo, relaunch keeps notes.
+5. Settings → Modules → Calendar → Layout → List + month calendar; click days, ‹ ›.
+6. Usage: opening the notch doesn't rescan; clicking the Usage tab does; plan % matches Claude Code's `/usage`.
+
+**Hands-on checks still open from before** (see §0): Terminal, camera light, Bluetooth pill, API key rows, System
+Monitor color, System tab pulse.
 
 **Feature ideas not built** (from the spec or discussion):
 - Media fallback for browsers / system audio (`mediaremote-adapter`), real audio-level visualizer.
@@ -932,6 +1087,31 @@ lyrics sync, visualizer accent, usage settings layout.
 ---
 
 ## 9. Log
+
+- **2026-11-28 (evening) — live usage + smooth collapse.** User's /usage: session 12%, week 79%. Built the opt-in
+  live reader (Claude Code's keychain sign-in → `/api/oauth/usage`, approved by the user) and turned it on for
+  them. Collapse after answering by keyboard stuttered / sometimes needed a click: the card took keyboard focus,
+  and handing it back hid + re-showed the panel mid-animation; now the keys are system-wide while the card shows,
+  the card never takes focus, and the notch waits for a fresh hover after the last answer. Blank test requests
+  confirmed Allow / Always / Deny round trips. 273 tests.
+
+- **2026-11-28 (later) — follow-ups.** Dropdowns in the notch no longer close it (NSMenu tracking). Calendar:
+  Today button, "SAT NOV 28", no week number. Card key hints. Requests answered in VS Code's dialog close the card
+  (hooks + transcript watcher). Usage rechecked: the status line never fires in the VS Code extension, and Claude
+  Code's saved copy is only refreshed by /usage or hitting a limit, so stale numbers are now labeled "last known";
+  a live source needs the user's decision. 267 tests.
+
+- **2026-11-28 — `bugs_to_fix.md` round.** Six items from the user (asked clarifying questions first; the user sent
+  Notchnook screenshots of its Agents "Progress" view and calendar). Built: workspace-aware collapse (Spaces via
+  NSWorkspace; Mission Control via the Dock's AX notifications when Accessibility is granted, since there's no
+  public API) with a fresh-hover rule; approval priority (hold open, global ⌘↩ / ⌘⇧↩ while visible, focus re-taken)
+  and permission modes for both agents (names and config values verified in the installed Claude Code 2.1.266
+  binary and Codex 0.171 CLI); live sessions from five new activity hooks + transcript tails, with Progress /
+  Conversation / Compact styles (checked with off-screen renders); Stickies module; optional month grid in Calendar;
+  Usage without polling + persisted live plan. Plan % root cause: the status line had never been connected, so the
+  stale `~/.claude.json` cache was shown; connected it for the user (statusLine entry in `~/.claude/settings.json`,
+  backup first; the app writes the script with the current port / token at launch). Also stopped unit tests from
+  touching the real agent configs. 260 tests.
 
 - **2026-11-27 — Personal build keeps the master license.** The `/Applications` copy is a Release build with no
   license public key, so it couldn't verify any activation and showed the trial. Also found that this Mac had **no

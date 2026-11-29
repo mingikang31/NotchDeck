@@ -22,6 +22,8 @@ final class SettingsStore {
         static let hiddenCalendarIDs = "notchdeck.calendar.hiddenIDs"
         static let calendarRange = "notchdeck.calendar.range"
         static let calendarShowsAllDay = "notchdeck.calendar.showsAllDay"
+        static let calendarLayout = "notchdeck.calendar.layout"
+        static let agentDisplayStyle = "notchdeck.agentHooks.displayStyle"
         static let chatModel = "notchdeck.chatModel"
         static let permissionsPerSession = "notchdeck.privacy.permissionsPerSession"
         static let calendarWasConnected = "notchdeck.calendar.wasConnected"
@@ -51,6 +53,7 @@ final class SettingsStore {
         static let lyricsOffset = "notchdeck.media.lyricsOffset"
         static let customModelPrices = "notchdeck.usage.customPrices"
         static let usagePreferences = "notchdeck.usage.preferences"
+        static let claudeLiveUsage = "notchdeck.usage.claudeLiveFromSignIn"
         static let geometryOutline = "notchdeck.debug.showsGeometryOutline"
         static let startExpanded = "notchdeck.debug.startExpanded"
         static let startModule = "notchdeck.debug.startModule"
@@ -127,6 +130,8 @@ final class SettingsStore {
     }
     var calendarRange: CalendarRange { didSet { defaults.set(calendarRange.rawValue, forKey: Key.calendarRange) } }
     var calendarShowsAllDay: Bool { didSet { defaults.set(calendarShowsAllDay, forKey: Key.calendarShowsAllDay) } }
+    /// Upcoming list only (default), or the list beside a month grid.
+    var calendarLayout: CalendarLayout { didSet { defaults.set(calendarLayout.rawValue, forKey: Key.calendarLayout) } }
 
     // MARK: AI & Agents
 
@@ -167,6 +172,8 @@ final class SettingsStore {
 
     /// Shared secret the installed Claude Code hook sends; requests without it are refused.
     var agentHookToken: String { didSet { defaults.set(agentHookToken, forKey: Key.agentHookToken) } }
+    /// How the Agent Hooks tab shows the agents' work (also switchable from the tab itself).
+    var agentDisplayStyle: AgentDisplayStyle { didSet { defaults.set(agentDisplayStyle.rawValue, forKey: Key.agentDisplayStyle) } }
     /// Chime when Claude Code finishes a task.
     var agentChimeEnabled: Bool { didSet { defaults.set(agentChimeEnabled, forKey: Key.agentChimeEnabled) } }
     var agentServerPort: Int {
@@ -259,6 +266,9 @@ final class SettingsStore {
     var usagePreferences: UsagePreferences {
         didSet { defaults.set(try? JSONEncoder().encode(usagePreferences), forKey: Key.usagePreferences) }
     }
+    /// Live Claude plan usage from Anthropic's usage endpoint with Claude Code's sign-in (keychain).
+    /// Off by default: macOS asks once whether NotchDeck may read that keychain item.
+    var claudeLiveUsageEnabled: Bool { didSet { defaults.set(claudeLiveUsageEnabled, forKey: Key.claudeLiveUsage) } }
     var customModelPrices: [ModelPrice] {
         didSet { defaults.set(try? JSONEncoder().encode(customModelPrices), forKey: Key.customModelPrices) }
     }
@@ -306,6 +316,7 @@ final class SettingsStore {
         hiddenCalendarIDs = Set(defaults.stringArray(forKey: Key.hiddenCalendarIDs) ?? [])
         calendarRange = choice(Key.calendarRange, CalendarRange.next3Days)
         calendarShowsAllDay = defaults.object(forKey: Key.calendarShowsAllDay) as? Bool ?? true
+        calendarLayout = choice(Key.calendarLayout, CalendarLayout.agenda)
 
         chatModel = defaults.string(forKey: Key.chatModel).flatMap(ChatModelRef.init(storageKey:)) ?? .defaultModel
         chatSystemPrompt = defaults.string(forKey: Key.chatSystemPrompt) ?? Self.defaultSystemPrompt
@@ -317,6 +328,7 @@ final class SettingsStore {
         systemMonitorInterval = Self.nearestInterval(to: defaults.object(forKey: Key.systemMonitorInterval) as? Double ?? 1)
         agentHookToken = defaults.string(forKey: Key.agentHookToken) ?? ""
         agentChimeEnabled = defaults.object(forKey: Key.agentChimeEnabled) as? Bool ?? true
+        agentDisplayStyle = choice(Key.agentDisplayStyle, AgentDisplayStyle.progress)
         agentServerPort = Self.clamp(defaults.object(forKey: Key.agentServerPort) as? Int ?? Self.defaultAgentPort, to: Self.agentPortRange)
 
         liveBatteryEnabled = defaults.object(forKey: Key.liveBattery) as? Bool ?? true
@@ -339,6 +351,7 @@ final class SettingsStore {
         lyricsOffset = min(max(defaults.double(forKey: Key.lyricsOffset), Self.lyricsOffsetRange.lowerBound), Self.lyricsOffsetRange.upperBound)
         usagePreferences = defaults.data(forKey: Key.usagePreferences)
             .flatMap { try? JSONDecoder().decode(UsagePreferences.self, from: $0) } ?? UsagePreferences()
+        claudeLiveUsageEnabled = defaults.bool(forKey: Key.claudeLiveUsage)
         customModelPrices = defaults.data(forKey: Key.customModelPrices)
             .flatMap { try? JSONDecoder().decode([ModelPrice].self, from: $0) } ?? []
 

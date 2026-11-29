@@ -36,14 +36,23 @@ nonisolated enum HookAgent: String, CaseIterable, Identifiable, Sendable {
         self == .codex ? "/notchdeck/codex/stop" : "/notchdeck/stop"
     }
 
+    /// Activity events (prompt submitted, tool started / finished, session start / end).
+    var eventPath: String {
+        self == .codex ? "/notchdeck/codex/event" : "/notchdeck/event"
+    }
+
     func permissionURL(port: Int) -> String { "http://127.0.0.1:\(port)\(permissionPath)" }
     func stopURL(port: Int) -> String { "http://127.0.0.1:\(port)\(stopPath)" }
+    func eventURL(port: Int) -> String { "http://127.0.0.1:\(port)\(eventPath)" }
+
+    enum Endpoint: Sendable { case permission, stop, event }
 
     /// Maps a request path back to its agent and endpoint.
-    static func route(_ path: String) -> (agent: HookAgent, isPermission: Bool)? {
+    static func route(_ path: String) -> (agent: HookAgent, endpoint: Endpoint)? {
         for agent in allCases {
-            if path == agent.permissionPath { return (agent, true) }
-            if path == agent.stopPath { return (agent, false) }
+            if path == agent.permissionPath { return (agent, .permission) }
+            if path == agent.stopPath { return (agent, .stop) }
+            if path == agent.eventPath { return (agent, .event) }
         }
         return nil
     }
@@ -61,6 +70,12 @@ nonisolated enum HookAgent: String, CaseIterable, Identifiable, Sendable {
 nonisolated enum AgentHookInstaller {
     static let pathMarker = "/notchdeck/"
     static let tokenHeader = "X-NotchDeck-Token"
+    /// Hooks that feed the live Progress / Conversation views. Answered instantly with an empty body,
+    /// so they never change what the agent does. (Tool events match every tool.)
+    static let activityEvents = ["UserPromptSubmit", "PreToolUse", "PostToolUse", "SessionStart", "SessionEnd"]
+    static let toolEvents: Set<String> = ["PreToolUse", "PostToolUse"]
+    /// Everything NotchDeck installs.
+    static let requiredEvents: Set<String> = Set(["PermissionRequest", "Stop"] + activityEvents)
 
     enum Status: Equatable {
         case notInstalled
@@ -83,7 +98,9 @@ nonisolated enum AgentHookInstaller {
 
     // MARK: Handlers
 
-    private static func handler(for agent: HookAgent, url: String, token: String, timeout: Int, status: String?) -> [String: Any] {
+    private static func handler(
+        for agent: HookAgent, url: String, token: String, timeout: Int, status: String?, discardsOutput: Bool = false
+    ) -> [String: Any] {
         switch agent {
         case .claudeCode:
             var handler: [String: Any] = ["type": "http", "url": url, "headers": [tokenHeader: token], "timeout": timeout]
@@ -91,8 +108,10 @@ nonisolated enum AgentHookInstaller {
             return handler
         case .codex:
             // -f: no output on HTTP errors; `Expect:` stops curl's 1 s "100-continue" wait on large bodies;
-            // `|| true`: a missing NotchDeck is a silent no-op, never a failed hook.
-            let command = "/usr/bin/curl -sf --max-time \(timeout - 10) -H 'Expect:' -H 'Content-Type: application/json' "
+            // `|| true`: a missing NotchDeck is a silent no-op, never a failed hook. Activity hooks print
+            // nothing at all (-o /dev/null), so they can never be read as a decision.
+            let output = discardsOutput ? "-o /dev/null " : ""
+            let command = "/usr/bin/curl -sf --max-time \(max(2, timeout - 10)) \(output)-H 'Expect:' -H 'Content-Type: application/json' "
                 + "-H '\(tokenHeader): \(token)' --data-binary @- \(url) || true"
             var handler: [String: Any] = ["type": "command", "command": command, "timeout": timeout]
             if let status { handler["statusMessage"] = status }
@@ -119,6 +138,15 @@ nonisolated enum AgentHookInstaller {
         var stop = hooks["Stop"] as? [[String: Any]] ?? []
         stop.append(["hooks": [handler(for: agent, url: agent.stopURL(port: port), token: token, timeout: 15, status: nil)]])
         hooks["Stop"] = stop
+
+        for event in activityEvents {
+            var groups = hooks[event] as? [[String: Any]] ?? []
+            var group: [String: Any] = ["hooks": [handler(for: agent, url: agent.eventURL(port: port), token: token,
+                                                          timeout: 12, status: nil, discardsOutput: true)]]
+            if toolEvents.contains(event) { group["matcher"] = "*" }
+            groups.append(group)
+            hooks[event] = groups
+        }
 
         settings["hooks"] = hooks
         return settings
@@ -157,7 +185,23 @@ nonisolated enum AgentHookInstaller {
             }
         }
         guard !installedEvents.isEmpty else { return .notInstalled }
-        return allCurrent && installedEvents.isSuperset(of: ["PermissionRequest", "Stop"]) ? .installed : .needsUpdate
+        return allCurrent && installedEvents.isSuperset(of: requiredEvents) ? .installed : .needsUpdate
+    }
+
+    /// Installed for the current port / token, only missing hooks added in a newer NotchDeck (the live
+    /// activity ones). Safe to bring up to date without asking.
+    static func needsEventUpgradeOnly(_ settings: [String: Any], port: Int, token: String) -> Bool {
+        let events = settings["hooks"] as? [String: Any] ?? [:]
+        var installedEvents = Set<String>()
+        for (event, value) in events {
+            for group in value as? [[String: Any]] ?? [] {
+                for handler in (group["hooks"] as? [[String: Any]] ?? []) where isNotchDeck(handler) {
+                    guard isCurrent(handler, port: port, token: token) else { return false }
+                    installedEvents.insert(event)
+                }
+            }
+        }
+        return installedEvents.isSuperset(of: ["PermissionRequest", "Stop"]) && !installedEvents.isSuperset(of: requiredEvents)
     }
 
     private static func handlerText(_ handler: [String: Any]) -> String {

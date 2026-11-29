@@ -73,8 +73,7 @@ struct UsageModuleView: View {
             }
             .scrollIndicators(.never)
         }
-        .onAppear { usage.viewAppeared() }
-        .onDisappear { usage.viewDisappeared() }
+        .onAppear { usage.loadIfNeeded() }
     }
 }
 
@@ -147,6 +146,19 @@ private struct LimitsSection: View {
     @Environment(UsageStore.self) private var usage
     @Environment(SettingsStore.self) private var settings
 
+    /// Where the Claude numbers come from and how fresh they are.
+    static func claudeSourceNote(_ plan: ClaudePlanStatus, fetched: Date, stale: Bool) -> String {
+        let age = fetched.formatted(.relative(presentation: .named))
+        if plan.isLive {
+            return stale
+                ? "Claude Code · last live update \(age): Claude Code hasn't replied in the Terminal since, so these may be out of date."
+                : "Claude Code · live, updated \(age)"
+        }
+        return stale
+            ? "Claude Code · from Claude Code's saved copy (\(age)). Claude Code refreshes it only when you open /usage or hit a limit, so it's shown as last known. Run /usage in Claude Code to update it."
+            : "Claude Code · from Claude Code's saved copy (\(age))"
+    }
+
     var body: some View {
         let prefs = settings.usagePreferences
         let claudePlan = prefs.shows(.claudeCode) ? usage.claudePlan : nil
@@ -165,17 +177,19 @@ private struct LimitsSection: View {
                     }
                 }
                 if let claudePlan {
+                    let stale = claudePlan.isStale(at: Date())
                     ForEach(claudePlan.windows) { window in
-                        ClaudeWindowRow(window: window, tokens: tokens)
+                        ClaudeWindowRow(window: window, stale: stale, tokens: tokens)
                     }
                     if let fetched = claudePlan.fetchedAt {
-                        Text(claudePlan.isLive
-                             ? "Claude Code · live, updated \(fetched.formatted(date: .omitted, time: .shortened))"
-                             : "Claude Code · Claude Code's saved copy from \(fetched.formatted(date: .omitted, time: .shortened)), may be out of date. For live numbers: Settings → AI & Agents → Usage → Connect.")
+                        Text(Self.claudeSourceNote(claudePlan, fetched: fetched, stale: stale))
                             .font(.system(size: 9))
-                            .foregroundStyle(tokens.secondaryText)
+                            .foregroundStyle(stale ? NotchStatusColor.warning : tokens.secondaryText)
                             .fixedSize(horizontal: false, vertical: true)
                     }
+                }
+                if prefs.shows(.claudeCode) {
+                    LiveUsageControls(tokens: tokens)
                 }
                 if let codex, let window = codex.primary {
                     PlanWindowRow(label: "Codex\(codex.plan.map { " (\($0) plan)" } ?? "")", window: window, tokens: tokens)
@@ -188,10 +202,40 @@ private struct LimitsSection: View {
     }
 }
 
+/// Live Claude numbers: a button to turn them on (when they're off), or why the last request failed.
+private struct LiveUsageControls: View {
+    let tokens: ThemeTokens
+
+    @Environment(UsageStore.self) private var usage
+    @Environment(SettingsStore.self) private var settings
+
+    var body: some View {
+        if !settings.claudeLiveUsageEnabled {
+            HStack(spacing: 6) {
+                Button("Get live Claude numbers…") {
+                    settings.claudeLiveUsageEnabled = true
+                    usage.claudeLiveUsageToggled()
+                }
+                .controlSize(.small)
+                Text("Uses Claude Code's sign-in (macOS asks once for keychain access)")
+                    .font(.system(size: 9))
+                    .foregroundStyle(tokens.secondaryText)
+            }
+        } else if let error = usage.liveUsageError {
+            Text(error)
+                .font(.system(size: 9))
+                .foregroundStyle(NotchStatusColor.warning)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+    }
+}
+
 /// One Claude Code plan window ("5-hour session 19% · resets 4:50 PM"). Once the reset time has
-/// passed, the cached number no longer applies, so it's shown as reset.
-private struct ClaudeWindowRow: View {
+/// passed, the cached number no longer applies, so it's shown as reset. Numbers over an hour old are
+/// dimmed and labeled "last known" instead of being shown as current.
+struct ClaudeWindowRow: View {
     let window: ClaudePlanStatus.Window
+    let stale: Bool
     let tokens: ThemeTokens
 
     var body: some View {
@@ -200,17 +244,23 @@ private struct ClaudeWindowRow: View {
         HStack(spacing: 8) {
             Text("Claude · \(window.label)").font(.system(size: 10.5)).frame(width: 170, alignment: .leading).lineLimit(1)
             LimitBar(fraction: fraction)
+                .saturation(stale ? 0 : 1)
+                .opacity(stale ? 0.45 : 1)
             Text(reset
                  ? "reset since last check"
-                 : "\(Int(window.usedPercent.rounded()))%" + (window.resetsAt.map { " · resets \(Self.resetText($0))" } ?? ""))
+                 : (stale ? "last known " : "") + "\(Int(window.usedPercent.rounded()))%"
+                    + (window.resetsAt.map { " · resets \(Self.resetText($0))" } ?? ""))
                 .font(.system(size: 10).monospacedDigit())
                 .foregroundStyle(tokens.secondaryText)
                 .lineLimit(1)
         }
+        .opacity(stale ? 0.8 : 1)
     }
 
     static func resetText(_ date: Date) -> String {
-        Calendar.current.isDateInToday(date)
+        // Resets land a second before the minute (12:49:59); Claude Code's /usage rounds to 12:50.
+        let date = Date(timeIntervalSinceReferenceDate: (date.timeIntervalSinceReferenceDate / 60).rounded() * 60)
+        return Calendar.current.isDateInToday(date)
             ? date.formatted(date: .omitted, time: .shortened)
             : date.formatted(.dateTime.weekday(.abbreviated).hour().minute())
     }
@@ -317,8 +367,7 @@ struct AgentUsageStrip: View {
             }
         }
         .font(.system(size: 10).monospacedDigit())
-        .onAppear { usage.viewAppeared() }
-        .onDisappear { usage.viewDisappeared() }
+        .onAppear { usage.loadIfNeeded() }
         .help("Estimated at API list prices. Full breakdown in the Usage tab.")
     }
 
@@ -338,7 +387,8 @@ struct AgentUsageStrip: View {
 
     private func planTexts(_ prefs: UsagePreferences) -> [String] {
         var texts: [String] = []
-        if prefs.shows(.claudeCode), let window = usage.claudePlan?.windows.first(where: { !$0.hasReset(at: Date()) }) {
+        if prefs.shows(.claudeCode), let plan = usage.claudePlan, !plan.isStale(at: Date()),
+           let window = plan.windows.first(where: { !$0.hasReset(at: Date()) }) {
             texts.append("Claude \(Int(window.usedPercent.rounded()))% \(window.key == "five_hour" ? "5h" : "wk")")
         }
         if prefs.shows(.codex), let plan = usage.codexPlan?.primary {
