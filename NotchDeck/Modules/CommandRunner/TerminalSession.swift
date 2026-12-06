@@ -2,9 +2,62 @@ import AppKit
 import Observation
 import SwiftTerm
 
+/// Reverse video ("standout", `ESC[7m` … `ESC[27m`) with the default colors is invisible on the notch:
+/// SwiftTerm draws it by inverting the default colors, and the terminal's background is clear, so the
+/// text turns dark and its highlight stays transparent. zsh uses exactly that for pasted text, which
+/// showed as black until the command ran. Those two sequences become a gray highlight with normal text.
+/// Sequences split across reads are carried over (only once they're unambiguous, so a lone Esc is
+/// never held back).
+nonisolated struct TerminalInverseRewriter: Sendable {
+    static let inverseOn: [UInt8] = Array("\u{1B}[7m".utf8)
+    static let inverseOff: [UInt8] = Array("\u{1B}[27m".utf8)
+    static let highlightOn: [UInt8] = Array("\u{1B}[48;5;240m".utf8)   // gray background, default text
+    static let highlightOff: [UInt8] = Array("\u{1B}[49m".utf8)        // default background
+
+    private var carry: [UInt8] = []
+
+    mutating func process(_ input: ArraySlice<UInt8>) -> [UInt8] {
+        let bytes = carry + input
+        carry = []
+        var output: [UInt8] = []
+        output.reserveCapacity(bytes.count + 16)
+        var index = 0
+        while index < bytes.count {
+            if bytes[index] == 0x1B {
+                let rest = bytes[index...]
+                if rest.starts(with: Self.inverseOn) {
+                    output += Self.highlightOn
+                    index += Self.inverseOn.count
+                    continue
+                }
+                if rest.starts(with: Self.inverseOff) {
+                    output += Self.highlightOff
+                    index += Self.inverseOff.count
+                    continue
+                }
+                // A cut-off "ESC[", "ESC[2", "ESC[27", "ESC[7" at the very end: wait for the next read.
+                if rest.count >= 2, rest.count < Self.inverseOff.count,
+                   Self.inverseOn.starts(with: rest) || Self.inverseOff.starts(with: rest) {
+                    carry = Array(rest)
+                    break
+                }
+            }
+            output.append(bytes[index])
+            index += 1
+        }
+        return output
+    }
+}
+
 /// SwiftTerm's terminal view, adapted to live in the non-activating notch panel.
 final class NotchTerminalView: LocalProcessTerminalView {
     var onFontSizeChange: ((CGFloat) -> Void)?
+    private var inverseRewriter = TerminalInverseRewriter()
+
+    /// Pasted text (zsh highlights it in reverse video) stays readable: see `TerminalInverseRewriter`.
+    override func dataReceived(slice: ArraySlice<UInt8>) {
+        super.dataReceived(slice: inverseRewriter.process(slice)[...])
+    }
 
     /// A click must give the (non-activating) panel keyboard focus so typing reaches the shell.
     override var needsPanelToBecomeKey: Bool { true }

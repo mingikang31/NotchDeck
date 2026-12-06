@@ -65,6 +65,18 @@ struct GeneralSettingsPane: View {
                 Picker("Show the notch on", selection: $settings.displayPolicy) {
                     ForEach(DisplayPolicy.allCases) { Text($0.displayName).tag($0) }
                 }
+                NotchPositionRow()
+                Toggle(isOn: $settings.keepsNotchDuringSpaceSwitch) {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("Keep the notch on screen while switching Spaces")
+                        Text(NotchWindowSpace.isAvailable
+                             ? "Without this, macOS hides the notch for about a second during a three-finger swipe, Control-arrow or Mission Control. Uses an undocumented macOS window API (as other notch apps do); turn it off if anything looks wrong."
+                             : "Not available on this version of macOS.")
+                            .font(.callout)
+                            .foregroundStyle(.secondary)
+                    }
+                }
+                .disabled(!NotchWindowSpace.isAvailable)
             }
 
             Section("Behavior") {
@@ -166,5 +178,67 @@ private struct MissionControlRow: View {
         .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
             canDetect = WorkspaceTransitionMonitor.canDetectMissionControl
         }
+    }
+}
+
+/// Where along the top of the screen the notch sits (it may cover menu bar items there; they stay clickable
+/// while it's closed, because the closed notch lets clicks through).
+private struct NotchPositionRow: View {
+    @Environment(SettingsStore.self) private var settings
+
+    private enum Preset: String, CaseIterable, Identifiable {
+        case left, notch, right, custom
+        var id: String { rawValue }
+        var title: String {
+            switch self {
+            case .left: "Left"
+            case .notch: "Camera notch"
+            case .right: "Right"
+            case .custom: "Custom"
+            }
+        }
+    }
+
+    var body: some View {
+        let preset = Self.preset(for: settings.notchPosition)
+        VStack(alignment: .leading, spacing: 8) {
+            Picker("Notch position", selection: Binding(
+                get: { preset },
+                set: { choice in
+                    switch choice {
+                    case .left: settings.notchPosition = NotchPlacement.left
+                    case .notch: settings.notchPosition = NotchPlacement.center
+                    case .right: settings.notchPosition = NotchPlacement.right
+                    case .custom: settings.notchPosition = preset == .left ? 0.25 : (preset == .right ? 0.75 : 0.3)
+                    }
+                }
+            )) {
+                ForEach(Preset.allCases) { Text($0.title).tag($0) }
+            }
+            .pickerStyle(.segmented)
+            HStack(spacing: 8) {
+                Image(systemName: "arrow.left.to.line").foregroundStyle(.secondary)
+                Slider(value: Binding(
+                    get: { settings.notchPosition },
+                    set: { value in
+                        // Snaps onto the camera notch near the middle, so it's easy to put back.
+                        settings.notchPosition = abs(value - NotchPlacement.center) < 0.02 ? NotchPlacement.center : value
+                    }
+                ), in: 0...1)
+                Image(systemName: "arrow.right.to.line").foregroundStyle(.secondary)
+            }
+            Text(settings.notchPosition == NotchPlacement.center
+                 ? "On the camera notch (or the middle of displays without one)."
+                 : "Moved along the menu bar: closed, it's a small pill there that may cover menu items (they still take clicks); open, it stays whole on screen.")
+                .font(.callout)
+                .foregroundStyle(.secondary)
+        }
+    }
+
+    private static func preset(for position: Double) -> Preset {
+        if NotchPlacement.isCenter(position) { return .notch }
+        if position <= 0.001 { return .left }
+        if position >= 0.999 { return .right }
+        return .custom
     }
 }

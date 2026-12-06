@@ -106,6 +106,9 @@ struct NotchRootView: View {
             // Optional: on non-notch displays, keep the idle pill invisible until hovered.
             // The hover zone stays live, so the pill still appears on approach.
             .opacity(settings.hidesIdlePill && geometry.kind == .fallbackPill && state == .collapsed && activity == nil ? 0 : 1)
+            // Moved along the menu bar (Settings → General → Notch position): the pill sits at its spot and
+            // slides into the expanded notch, which stays whole on screen.
+            .offset(x: state == .expanded ? 0 : geometry.collapsedOffsetX)
 
             if settings.showsGeometryOutline {
                 GeometryOutline(geometry: geometry, showsLabel: state == .collapsed)

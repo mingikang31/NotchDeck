@@ -52,6 +52,33 @@ final class NotchPanel: NSPanel {
     override func cancelOperation(_ sender: Any?) {
         onEscape?()
     }
+
+    /// NotchDeck has no Edit menu of its own while the notch has keyboard focus (the frontmost app keeps
+    /// its menu bar), so ⌘X / ⌘C / ⌘V / ⌘A / ⌘Z in the notch's text fields (Stickies, To-Dos, AI Chat)
+    /// depended on whichever menu macOS routed them through: paste in Stickies was unreliable. They're
+    /// handled here, once, for whatever text view has focus. Views that handle their own keys first
+    /// (the Terminal) still do.
+    override func performKeyEquivalent(with event: NSEvent) -> Bool {
+        if super.performKeyEquivalent(with: event) { return true }
+        guard firstResponder is NSTextView, let action = Self.editAction(for: event) else { return false }
+        return NSApp.sendAction(action, to: nil, from: self)
+    }
+
+    /// The standard edit command for a key press (nil = not one).
+    static func editAction(for event: NSEvent) -> Selector? {
+        let mods = event.modifierFlags.intersection([.command, .shift, .option, .control])
+        guard let key = event.charactersIgnoringModifiers?.lowercased() else { return nil }
+        switch (key, mods) {
+        case ("x", [.command]): return #selector(NSText.cut(_:))
+        case ("c", [.command]): return #selector(NSText.copy(_:))
+        case ("v", [.command]): return #selector(NSText.paste(_:))
+        case ("v", [.command, .shift, .option]): return #selector(NSTextView.pasteAsPlainText(_:))
+        case ("a", [.command]): return #selector(NSText.selectAll(_:))
+        case ("z", [.command]): return Selector(("undo:"))
+        case ("z", [.command, .shift]): return Selector(("redo:"))
+        default: return nil
+        }
+    }
 }
 
 /// Hosting view that (a) accepts first-mouse so a click works without activating the

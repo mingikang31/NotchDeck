@@ -23,7 +23,6 @@ final class NotchPanelController {
     private let terminal: TerminalSession
     private let usage: UsageStore
     private var dwellTask: Task<Void, Never>?
-    private var shrinkTask: Task<Void, Never>?
     private var collapseTask: Task<Void, Never>?
     /// Set when opened explicitly (menu / shortcut): pointer exit then won't auto-collapse.
     private(set) var isPinnedOpen = false
@@ -31,6 +30,9 @@ final class NotchPanelController {
     /// different tab ends the pin, so the notch behaves as if it had been opened by hover.
     /// nil for the whole-notch toggle (⌃⌥N / menu), which stays pinned across tabs.
     private var pinnedModule: NotchModule?
+    /// The window was ordered out and back in (handing keyboard focus back): the window controller puts it
+    /// back into the always-shown space.
+    var onReshown: () -> Void = {}
     /// Where the pointer is now (global coordinates). Replaceable so tests can drive the state machine.
     var pointerLocation: () -> CGPoint = { NSEvent.mouseLocation }
     /// Set after the notch closed for a Space switch / Mission Control: the pointer may still be over
@@ -41,6 +43,8 @@ final class NotchPanelController {
     /// A dropdown menu from the open notch is showing (permission modes, audio output, session picker…).
     /// Its items hang below the notch, so moving onto them must not count as leaving.
     private(set) var isMenuOpen = false
+    /// A file drag is over the screen: the whole window takes it (the File Tray drop target).
+    private var isFileDragActive = false
     /// After a dropdown closes the pointer is usually still where its items were (outside the notch):
     /// pointer-exit collapse waits until the pointer has come back inside once. A click outside still closes.
     private(set) var holdsUntilPointerReturns = false
@@ -58,22 +62,30 @@ final class NotchPanelController {
         self.terminal = services.terminal
         self.usage = services.usage
 
-        let geometry = screen.notchGeometry(preset: settings.sizePreset)
+        let geometry = screen.notchGeometry(preset: settings.sizePreset, position: settings.notchPosition)
         model = NotchViewModel(
             geometry: geometry,
             displayName: screen.localizedName,
             refreshRate: screen.maximumFramesPerSecond
         )
-        panel = NotchPanel(contentRect: geometry.panelFrame)
+        // The window keeps one size, big enough for the tallest layout: resizing it when switching tabs made
+        // the notch twitch up and down (the old frame's content showed for a frame at the new size).
+        // Clicks only land on the drawn notch; the rest of the window lets them through (see
+        // `updateMouseAcceptance`).
+        panel = NotchPanel(contentRect: geometry.tallPanelFrame)
+        // The notch is always dark (both themes), whatever the system appearance. Menus, pickers and text
+        // fields are drawn by AppKit with the window's appearance and ignore SwiftUI's colors: in Light
+        // mode the audio-output icon, the chat's model name and typed text came out black on black.
+        panel.appearance = NSAppearance(named: .darkAqua)
 
         let hostingView = NotchHostingView(
             rootView: NotchPanelContent(model: model, services: services)
         )
         // Never let SwiftUI resize the window to its ideal size; the frame is ours.
         hostingView.sizingOptions = []
-        hostingView.frame = NSRect(origin: .zero, size: geometry.panelFrame.size)
+        hostingView.frame = NSRect(origin: .zero, size: geometry.tallPanelFrame.size)
         hostingView.autoresizingMask = [.width, .height]
-        let container = NotchContainerView(frame: NSRect(origin: .zero, size: geometry.panelFrame.size))
+        let container = NotchContainerView(frame: NSRect(origin: .zero, size: geometry.tallPanelFrame.size))
         container.addSubview(hostingView)
         panel.contentView = container
 
@@ -87,15 +99,16 @@ final class NotchPanelController {
         }
 
         container.dropDelegate = self
-        panel.setFrame(geometry.panelFrame, display: false)
+        panel.setFrame(geometry.tallPanelFrame, display: false)
         panel.orderFrontRegardless()
 
-        // Switching to / from the AI Chat tab changes the expanded height.
+        // Switching tabs changes the drawn notch's height: the click area follows it.
         observeContinuously({ [weak self] in
             guard let self else { return "" }
             return "\(String(describing: self.model.selectedModule))|\(self.settings.enabledModules.map(\.rawValue))|\(self.license.isUnlocked)|\(self.agentHooks.pending.isEmpty)|\(self.model.fittedBodyHeights)|\(self.layoutOptions)"
         }) { [weak self] _ in
-            self?.syncPanelFrame()
+            guard let self else { return }
+            self.updateMouseAcceptance(at: self.pointerLocation())
         }
 
         // The camera runs only while the Mirror tab is actually on screen: switching tabs or closing
@@ -149,34 +162,30 @@ final class NotchPanelController {
     // MARK: Screen updates
 
     func update(screen: NSScreen) {
-        let geometry = screen.notchGeometry(preset: settings.sizePreset)
+        let geometry = screen.notchGeometry(preset: settings.sizePreset, position: settings.notchPosition)
         model.displayName = screen.localizedName
         model.refreshRate = screen.maximumFramesPerSecond
         guard geometry != model.geometry else { return }
         model.geometry = geometry
-        panel.setFrame(geometry.panelFrame(for: model.state == .expanded ? layout : .standard), display: true)
+        panel.setFrame(geometry.tallPanelFrame, display: true)
     }
 
-    /// Sizes the window for the current layout. Growing happens immediately (content is top-anchored,
-    /// so nothing moves); shrinking waits for the collapse / tab-switch animation to finish.
-    /// Keeping the window no taller than needed avoids an invisible strip that would eat clicks.
-    private func syncPanelFrame() {
-        let desired = model.geometry.panelFrame(for: model.state == .expanded ? layout : .standard)
-        if desired.height >= panel.frame.height {
-            shrinkTask?.cancel()
-            shrinkTask = nil
-            if desired != panel.frame { panel.setFrame(desired, display: true) }
-            return
+    /// The window is larger than the notch (fixed size, see init), so it takes clicks only where the notch
+    /// is drawn; everywhere else they go to the app underneath, as if the window weren't there.
+    /// Updated on every pointer move, state change and tab switch.
+    func updateMouseAcceptance(at point: CGPoint) {
+        guard !isFileDragActive else { return }
+        let geometry = model.geometry
+        let accepts = switch model.state {
+        case .collapsed: false
+        case .peek: geometry.shapeRect(for: .peek, wing: wing).insetBy(dx: -2, dy: -2).contains(point)
+        case .expanded: isMenuOpen || geometry.shapeRect(for: .expanded, layout: layout).contains(point)
         }
-        guard shrinkTask == nil else { return }
-        shrinkTask = Task { [weak self] in
-            try? await Task.sleep(for: .milliseconds(500))
-            guard !Task.isCancelled, let self else { return }
-            self.shrinkTask = nil
-            let target = self.model.geometry.panelFrame(for: self.model.state == .expanded ? self.layout : .standard)
-            if target.height < self.panel.frame.height { self.panel.setFrame(target, display: true) }
-        }
+        if panel.ignoresMouseEvents == accepts { panel.ignoresMouseEvents = !accepts }
     }
+
+    /// Whether a click at `point` would reach the notch (tests).
+    var acceptsMouse: Bool { !panel.ignoresMouseEvents }
 
     func close() {
         dwellTask?.cancel()
@@ -212,6 +221,7 @@ final class NotchPanelController {
                 schedulePendingCollapse()
             }
         }
+        updateMouseAcceptance(at: point)
     }
 
     func handleMouseDown(at point: CGPoint) {
@@ -231,18 +241,29 @@ final class NotchPanelController {
         } else if !expandedZone.contains(pointerLocation()) {
             holdsUntilPointerReturns = true
         }
+        updateMouseAcceptance(at: pointerLocation())
     }
 
-    /// The user switched Spaces / full-screen apps or opened Mission Control: close (unless a request is
-    /// waiting) and stay closed until the pointer hovers the notch again.
+    /// The user switched Spaces / full-screen apps (three-finger swipe) or opened Mission Control.
+    /// If the pointer is on the open notch you're using it: it stays open (the notch is on every Space).
+    /// Otherwise it closes (a pinned / shortcut-opened notch included) and waits for a fresh hover, so it
+    /// doesn't pop open under a pointer that ends up on it. A waiting request always stays.
     func collapseForWorkspaceChange() {
         dwellTask?.cancel()
         dwellTask = nil
         guard !holdsOpenForApproval else { return }
-        if model.state != .collapsed {
+        let pointer = pointerLocation()
+        switch model.state {
+        case .expanded:
+            guard !expandedZone.contains(pointer) else { return }
             transition(to: .collapsed)
+            requiresFreshHover = true
+        case .peek:
+            transition(to: .collapsed)
+            requiresFreshHover = true
+        case .collapsed:
+            if model.geometry.interactionZone(for: .collapsed, wing: wing).contains(pointer) { requiresFreshHover = true }
         }
-        requiresFreshHover = true
     }
 
     // MARK: Explicit control
@@ -374,6 +395,7 @@ final class NotchPanelController {
     func handleDragHover(at point: CGPoint) {
         // While a file drag is in flight the panel must be able to receive it even when collapsed
         // (normally collapsed = click-through). Restored on mouse-up / collapse.
+        isFileDragActive = true
         if panel.ignoresMouseEvents { panel.ignoresMouseEvents = false }
         guard model.state != .expanded,
               model.geometry.interactionZone(for: .peek, wing: wing).contains(point) else { return }
@@ -384,7 +406,8 @@ final class NotchPanelController {
     func endDragSession() {
         fileTray.isDropTargeted = false
         chat.isDropTargeted = false
-        if model.state == .collapsed { panel.ignoresMouseEvents = true }
+        isFileDragActive = false
+        updateMouseAcceptance(at: pointerLocation())
     }
 
     private var acceptsDrops: Bool {
@@ -416,12 +439,12 @@ final class NotchPanelController {
             model.state = newState
         }
         applyWindowBehavior(for: newState)
-        syncPanelFrame()
     }
 
     private func applyWindowBehavior(for state: NotchState) {
-        // Collapsed: fully click-through so menu bar items beside the notch keep working.
-        panel.ignoresMouseEvents = state == .collapsed
+        // Collapsed: fully click-through so menu bar items beside the notch keep working. Otherwise only
+        // the drawn notch takes clicks.
+        updateMouseAcceptance(at: pointerLocation())
         panel.level = state == .expanded ? NotchPanel.activeLevel : NotchPanel.idleLevel
         switch state {
         case .expanded:
@@ -432,6 +455,7 @@ final class NotchPanelController {
                 // Hand keyboard focus back to the app the user was in.
                 panel.orderOut(nil)
                 panel.orderFrontRegardless()
+                onReshown()
             }
             panel.allowsKeyFocus = false
         case .peek:
@@ -542,6 +566,7 @@ struct NotchPanelContent: View {
 
     var body: some View {
         NotchRootView(model: model)
+            .environment(\.colorScheme, .dark)
             .appServices(services)
     }
 }

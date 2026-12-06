@@ -35,7 +35,10 @@ struct StickiesStoreTests {
         let note = store.add()
         store.setText("draft", for: note.id)
         #expect(StickiesStore(directory: dir).notes.first?.text == "")   // not written yet
-        try await Task.sleep(for: .milliseconds(1200))
+        // Saved ~0.6 s after the pause (later when the parallel test run keeps the main thread busy).
+        for _ in 0..<50 where StickiesStore(directory: dir).notes.first?.text != "draft" {
+            try await Task.sleep(for: .milliseconds(100))
+        }
         #expect(StickiesStore(directory: dir).notes.first?.text == "draft")
         withExtendedLifetime(store) {}   // the app's store lives as long as the app
     }

@@ -88,7 +88,9 @@ nonisolated enum ExpandedLayout: Equatable, Sendable {
         _ module: NotchModule?, hasPendingApproval: Bool, fittedHeight: CGFloat? = nil, options: Options = Options()
     ) -> ExpandedLayout {
         if let module, fitsContent(module, hasPendingApproval: hasPendingApproval, options: options) {
-            return fittedHeight.map { .fitted($0) } ?? .tall
+            // Until the first measurement: standard, then it grows once to the measured height (starting
+            // tall made the notch go up, then down, the first time a fitted tab was opened).
+            return fittedHeight.map { .fitted($0) } ?? .standard
         }
         switch module {
         case .aiChat, .todos, .clipboard, .mirror, .usage, .commandRunner: return .tall
@@ -165,6 +167,12 @@ nonisolated struct NotchGeometry: Equatable, Sendable {
     let panelFrame: CGRect
     /// Panel frame while the tall layout is (or is becoming) visible. Same top edge and width.
     let tallPanelFrame: CGRect
+    /// Where the expanded notch is centered: on the cutout, unless that would push it off screen
+    /// (the notch moved to the left or right of the menu bar).
+    let expandedCenterX: CGFloat
+
+    /// How far the collapsed / peeking notch sits from the expanded one's center (0 on the camera notch).
+    var collapsedOffsetX: CGFloat { cutout.midX - expandedCenterX }
 
     func panelFrame(for layout: ExpandedLayout) -> CGRect {
         switch layout {
@@ -225,11 +233,13 @@ nonisolated struct NotchGeometry: Equatable, Sendable {
         }
     }
 
-    /// Global rect of the full silhouette (ears included), top-anchored and centered on the cutout.
+    /// Global rect of the full silhouette (ears included), top-anchored and centered on the cutout
+    /// (the expanded notch on `expandedCenterX`, which is the cutout unless it's moved to an edge).
     func shapeRect(for state: NotchState, wing: CGFloat = 0, layout: ExpandedLayout = .standard) -> CGRect {
         let size = metrics(for: state, wing: wing, layout: layout).shapeSize
+        let centerX = state == .expanded ? expandedCenterX : cutout.midX
         return CGRect(
-            x: cutout.midX - size.width / 2,
+            x: centerX - size.width / 2,
             y: screenFrame.maxY - size.height,
             width: size.width,
             height: size.height
@@ -268,12 +278,14 @@ nonisolated struct NotchGeometry: Equatable, Sendable {
         safeAreaTop: CGFloat,
         auxiliaryTopLeft: CGRect?,
         auxiliaryTopRight: CGRect?,
-        preset: NotchSizePreset
+        preset: NotchSizePreset,
+        position: Double = NotchPlacement.center
     ) -> NotchGeometry {
         let kind: Kind
         let cutout: CGRect
+        let onCamera = NotchPlacement.isCenter(position)
 
-        if safeAreaTop > 0,
+        if onCamera, safeAreaTop > 0,
            let left = auxiliaryTopLeft, let right = auxiliaryTopRight,
            left.width > 0, right.width > 0,
            screenFrame.width - left.width - right.width > 0 {
@@ -286,14 +298,16 @@ nonisolated struct NotchGeometry: Equatable, Sendable {
             )
             kind = .hardwareNotch
         } else {
+            // A pill in the menu bar: displays without a notch, or the notch moved along the top
+            // (Settings → General → Displays → Notch position).
             let menuBarHeight = screenFrame.maxY - visibleFrame.maxY
-            let height = (18...44).contains(menuBarHeight) ? menuBarHeight : fallbackPillDefaultHeight
-            cutout = CGRect(
-                x: screenFrame.midX - fallbackPillWidth / 2,
-                y: screenFrame.maxY - height,
-                width: fallbackPillWidth,
-                height: height
-            )
+            let height = (18...44).contains(menuBarHeight) ? menuBarHeight
+                : (safeAreaTop > 0 ? safeAreaTop : fallbackPillDefaultHeight)
+            let travel = max(0, screenFrame.width - 2 * NotchPlacement.edgeMargin - fallbackPillWidth)
+            let x = onCamera
+                ? screenFrame.midX - fallbackPillWidth / 2
+                : screenFrame.minX + NotchPlacement.edgeMargin + travel * min(max(position, 0), 1)
+            cutout = CGRect(x: x.rounded(), y: screenFrame.maxY - height, width: fallbackPillWidth, height: height)
             kind = .fallbackPill
         }
 
@@ -308,8 +322,15 @@ nonisolated struct NotchGeometry: Equatable, Sendable {
         let expandedShapeWidth = expandedBodySize.width + 2 * expandedEarRadius
         let panelWidth = (((expandedShapeWidth + 2 * shadowPadding) / 2).rounded(.up)) * 2
         let panelHeight = (expandedBodySize.height + shadowPadding).rounded(.up)
+        // On the camera notch the expanded notch is centered on it; moved toward an edge, it stays whole
+        // on screen and the pill slides into it when opening.
+        let lowestCenter = screenFrame.minX + minimumScreenMargin + expandedShapeWidth / 2
+        let highestCenter = screenFrame.maxX - minimumScreenMargin - expandedShapeWidth / 2
+        let expandedCenterX = lowestCenter <= highestCenter
+            ? min(max(cutout.midX, lowestCenter), highestCenter).rounded()
+            : cutout.midX
         let panelFrame = CGRect(
-            x: cutout.midX - panelWidth / 2,
+            x: expandedCenterX - panelWidth / 2,
             y: screenFrame.maxY - panelHeight,
             width: panelWidth,
             height: panelHeight
@@ -333,9 +354,24 @@ nonisolated struct NotchGeometry: Equatable, Sendable {
             expandedBodySize: expandedBodySize,
             tallExpandedBodySize: tallExpandedBodySize,
             panelFrame: panelFrame,
-            tallPanelFrame: tallPanelFrame
+            tallPanelFrame: tallPanelFrame,
+            expandedCenterX: expandedCenterX
         )
     }
+}
+
+// MARK: - Notch position
+
+/// Where along the top of the screen the notch sits: 0 = far left (over the Apple menu), 0.5 = the
+/// camera notch (or the middle on displays without one), 1 = far right.
+nonisolated enum NotchPlacement {
+    static let center = 0.5
+    static let left = 0.0
+    static let right = 1.0
+    /// Gap kept between the moved pill and the screen edge.
+    static let edgeMargin: CGFloat = 8
+
+    static func isCenter(_ position: Double) -> Bool { abs(position - center) < 0.005 }
 }
 
 // MARK: - Spring animation metrics
@@ -361,14 +397,15 @@ extension NSScreen {
         deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? CGDirectDisplayID
     }
 
-    func notchGeometry(preset: NotchSizePreset) -> NotchGeometry {
+    func notchGeometry(preset: NotchSizePreset, position: Double = NotchPlacement.center) -> NotchGeometry {
         NotchGeometry.compute(
             screenFrame: frame,
             visibleFrame: visibleFrame,
             safeAreaTop: safeAreaInsets.top,
             auxiliaryTopLeft: auxiliaryTopLeftArea,
             auxiliaryTopRight: auxiliaryTopRightArea,
-            preset: preset
+            preset: preset,
+            position: position
         )
     }
 

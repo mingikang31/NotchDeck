@@ -1,8 +1,9 @@
 import AppKit
 import SwiftUI
 
-/// Expanded Stickies: notes in a horizontal carousel. Scroll with the trackpad (either direction) or a
-/// mouse wheel to move between them; click the middle one to type. Notes save as you type.
+/// Expanded Stickies: notes in a horizontal carousel. Swipe sideways on the trackpad (or Shift-scroll a
+/// mouse wheel) to move between them; scroll up / down to read a long note; click the middle one to
+/// type. Notes save as you type.
 struct StickiesModuleView: View {
     let tokens: ThemeTokens
 
@@ -13,6 +14,9 @@ struct StickiesModuleView: View {
     @State private var carouselFrame: CGRect = .zero
     @State private var scrollMonitor: Any?
     @State private var lastWheelStep = Date.distantPast
+    /// The current trackpad gesture's direction, decided by its first events: a sideways swipe moves
+    /// between notes, an up / down one scrolls the note's text (never both).
+    @State private var gestureIsHorizontal: Bool?
 
     static let cardSize = CGSize(width: 196, height: 150)
     static let spacing: CGFloat = 16
@@ -197,30 +201,44 @@ struct StickiesModuleView: View {
         dragOffset = 0
     }
 
-    /// Returns true when the carousel used the event.
+    /// Returns true when the carousel used the event. Sideways scrolling moves between notes; up / down
+    /// scrolling is left alone, so a long note's text scrolls (the middle note is a scrollable editor).
     private func handleScroll(_ event: NSEvent) -> Bool {
         guard let window = event.window, window is NotchPanel, let content = window.contentView,
               stickies.notes.count > 0 else { return false }
         // Window coordinates (bottom-left origin) → the hosting view's top-left space.
         let point = CGPoint(x: event.locationInWindow.x, y: content.bounds.height - event.locationInWindow.y)
-        guard carouselFrame.contains(point) else { return false }
         let dx = event.scrollingDeltaX
         let dy = event.scrollingDeltaY
-        let horizontal = abs(dx) >= abs(dy)
-        // Typing in the middle note: vertical scrolling scrolls its text instead.
-        if !horizontal, focusedNote != nil, abs(point.x - carouselFrame.midX) < Self.cardSize.width / 2 { return false }
-        let delta = horizontal ? dx : dy
 
         guard event.hasPreciseScrollingDeltas else {
-            // Mouse wheel: one note per click (a fast spin doesn't skip past everything).
-            guard delta != 0, Date().timeIntervalSince(lastWheelStep) > 0.12 else { return true }
-            lastWheelStep = Date()
-            focusedNote = nil
-            withAnimation(Self.settleAnimation) { _ = stickies.move(by: delta < 0 ? 1 : -1) }
+            // Mouse wheel: up / down scrolls the text; sideways (Shift-wheel or a tilt wheel) moves notes,
+            // one note per click.
+            guard carouselFrame.contains(point), abs(dx) > abs(dy), dx != 0 else { return false }
+            if Date().timeIntervalSince(lastWheelStep) > 0.12 {
+                lastWheelStep = Date()
+                withAnimation(Self.settleAnimation) { _ = stickies.move(by: dx < 0 ? 1 : -1) }
+            }
             return true
         }
-        // Trackpad: the notes follow the fingers, then settle on the nearest one.
-        if !event.momentumPhase.isEmpty { return true }
+
+        // Trackpad: decide the gesture's direction once, from its first movement.
+        if event.phase == .began || event.phase == .mayBegin {
+            gestureIsHorizontal = nil
+        }
+        if gestureIsHorizontal == nil, event.momentumPhase.isEmpty, dx != 0 || dy != 0 {
+            guard carouselFrame.contains(point) else { return false }
+            gestureIsHorizontal = abs(dx) > abs(dy)
+        }
+        guard gestureIsHorizontal == true else {
+            if event.phase == .ended || event.phase == .cancelled || event.momentumPhase == .ended { gestureIsHorizontal = nil }
+            return false
+        }
+        // A sideways swipe: the notes follow the fingers, then settle on the nearest one.
+        if !event.momentumPhase.isEmpty {
+            if event.momentumPhase == .ended { gestureIsHorizontal = nil }
+            return true
+        }
         switch event.phase {
         case .ended, .cancelled:
             settle()
@@ -229,9 +247,9 @@ struct StickiesModuleView: View {
         default:
             if focusedNote != nil { focusedNote = nil }
             let index = stickies.currentIndex ?? 0
-            let atStart = index == 0 && dragOffset + delta > 0
-            let atEnd = index == stickies.notes.count - 1 && dragOffset + delta < 0
-            dragOffset += (atStart || atEnd) ? delta * 0.3 : delta
+            let atStart = index == 0 && dragOffset + dx > 0
+            let atEnd = index == stickies.notes.count - 1 && dragOffset + dx < 0
+            dragOffset += (atStart || atEnd) ? dx * 0.3 : dx
         }
         return true
     }
@@ -262,7 +280,7 @@ private struct StickyCard: View {
                     TextEditor(text: $text)
                         .font(.system(size: 13, design: .rounded))
                         .scrollContentBackground(.hidden)
-                        .scrollIndicators(.never)
+                        .scrollIndicators(.automatic)
                         .focused(focus, equals: note.id)
                         .padding(.horizontal, 6)
                         .padding(.top, 4)

@@ -229,23 +229,59 @@ struct CollapseBehaviorTests {
 
     // MARK: Spaces / Mission Control
 
-    @Test func spaceSwitchClosesAndWaitsForAFreshHover() async throws {
+    @Test func spaceSwitchKeepsANotchYoureUsingOpen() async throws {
+        let h = try Harness()
+        defer { h.tearDown() }
+        h.controller.model.onTap()
+        h.move(to: h.inside)                                  // working in the notch, then a three-finger swipe
+        h.controller.collapseForWorkspaceChange()
+        #expect(h.controller.model.state == .expanded)       // no close a second after the switch
+        try await h.expectStaysOpen()
+    }
+
+    @Test func spaceSwitchClosesAPinnedNotchThePointerLeft() async throws {
         let h = try Harness()
         defer { h.tearDown() }
         h.container.settings.hoverDelayMilliseconds = 0
-        h.controller.model.onTap()
-        #expect(h.controller.model.state == .expanded)
-
+        h.controller.toggle()                                 // opened by shortcut: pointer-exit doesn't close it
+        h.move(to: h.outside)
         h.controller.collapseForWorkspaceChange()
         #expect(h.controller.model.state == .collapsed)
-        // The pointer is still on the notch: it must not spring open again by itself.
-        h.move(to: h.notchCenter)
+        // The pointer lands on the notch after the switch: it doesn't spring open by itself…
+        h.pointer = h.notchCenter
+        h.controller.collapseForWorkspaceChange()             // (a second notification, e.g. Mission Control closing)
         h.move(to: h.notchCenter)
         #expect(h.controller.model.state == .collapsed)
-        // Leaving and coming back opens it as usual.
+        // …leaving and coming back opens it as usual.
         h.move(to: h.outside)
         h.move(to: h.notchCenter)
         #expect(h.controller.model.state == .expanded)
+    }
+
+    // MARK: Fixed-size window, clicks only on the drawn notch
+
+    @Test func clicksReachOnlyTheDrawnNotch() async throws {
+        let h = try Harness()
+        defer { h.tearDown() }
+        h.move(to: h.outside)
+        #expect(!h.controller.acceptsMouse)                  // collapsed: everything passes through
+        let frame = h.controller.panel.frame
+        h.controller.model.selectedModule = .media             // standard height
+        h.controller.model.onTap()
+        h.move(to: h.inside)
+        #expect(h.controller.acceptsMouse)
+        // Below the standard-height notch but inside the (tall, fixed) window: passes through.
+        let geometry = h.controller.model.geometry
+        let belowNotch = CGPoint(x: geometry.shapeRect(for: .expanded).midX, y: geometry.shapeRect(for: .expanded).minY - 20)
+        #expect(frame.contains(belowNotch))
+        h.pointer = belowNotch
+        h.controller.updateMouseAcceptance(at: belowNotch)
+        #expect(!h.controller.acceptsMouse)
+        // Switching to a tall tab never resizes the window.
+        h.controller.model.selectedModule = .aiChat
+        try await Task.sleep(for: .milliseconds(50))
+        #expect(h.controller.panel.frame == frame)
+        #expect(frame == geometry.tallPanelFrame)
     }
 
     @Test func hoverDoesNothingDuringMissionControl() async throws {

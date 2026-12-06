@@ -13,7 +13,7 @@ Start with §0._
 ## 0. Start here (handoff for the next session)
 
 **State of the project**
-- All roadmap phases (1–6) plus post-spec Phase 7 are built, tested and committed on `main`. **273 tests**,
+- All roadmap phases (1–6) plus post-spec Phase 7 are built, tested and committed on `main`. **290 tests**,
   all passing (`xcodebuild … test`, ~18 s).
 - **2026-11-28 round (from the user's `bugs_to_fix.md`, untracked file in the repo root):** all six items built,
   **not committed yet** (the user checks by hand first):
@@ -164,8 +164,10 @@ Or open `NotchDeck.xcodeproj` in Xcode and press ⌘R / ⌘U. New `.swift` files
   - **A waiting agent request holds it open** (2026-11-28): clicks elsewhere, the pointer leaving, Space switches,
     Mission Control and display changes don't close it until you answer (Esc denies; ⌃⌥N still closes it; the
     ⋯ menu has "Answer in the terminal instead"). If its display disappears it reopens on another one.
-  - **Space switches / Mission Control close it** (2026-11-28), and it stays closed until the pointer leaves the
-    notch and hovers it again (so it doesn't spring back open under a pointer that's still there). Hovering the top
+  - **Space switches / Mission Control (changed 2026-12-05):** if your pointer is on the open notch, it **stays
+    open** (it's on every Space); the 2026-11-28 version closed it ~1 s after the swipe, which looked buggy.
+    If the pointer is elsewhere (a shortcut-opened notch), it closes and waits for a fresh hover, so it doesn't
+    spring back open under a pointer that ends up on it. Hovering the top
     edge during Mission Control does nothing. Space switches need no permission; Mission Control needs
     Accessibility (Settings → General → Behavior → *Mission Control* → Allow Accessibility…), because macOS only
     announces it to apps with that permission (the Dock's `AXExposeShowAllWindows` / `…Exit` notifications).
@@ -587,6 +589,10 @@ which gives the app a **stable identity across every version and update**.
   invisible strip blocks clicks.
 
 ### Agent Hooks (Claude Code & Codex)
+- **Prompts are shown without IDE context (2026-12-05):** VS Code's extension sends `<ide_opened_file>`,
+  `<ide_selection>`, `<browser_instruction>`… inside the prompt; the hook's copy showed them and lingered (the
+  transcript parser dropped messages starting with `<`, so the two never matched). `AgentPromptText.typed`
+  strips context blocks (keeps pasted content) in both places.
 - **Claude Code:** its `http` hook type. The installer adds two entries to `~/.claude/settings.json`:
   a `PermissionRequest` hook (matcher `*`) POSTing to `http://127.0.0.1:47823/notchdeck/permission-request`,
   and a `Stop` hook POSTing to `…/notchdeck/stop`. No script is installed.
@@ -715,6 +721,12 @@ which gives the app a **stable identity across every version and update**.
   (any module's raw name).
 
 ### Live Activities
+- **Bluetooth rows (fixed 2026-12-05):** AirPods show up in IOBluetooth as several connected entries (your name
+  for them, a model-named one with the battery levels, an unnamed LE companion). Unnamed entries are skipped;
+  headphone entries that belong together are merged (`BluetoothDeviceInfo.merged`: your name + the L / R levels;
+  other devices merge only on identical names); one toast per device (30 s); and every update re-checks
+  `isConnected()` because companion entries never got disconnect notifications (they lingered after the AirPods
+  were put away).
 - **Battery:** IOPowerSources run-loop notification (no polling, no permission) plus the `AppleSmartBattery`
   driver for watts (voltage × instant current; signed value can arrive as an unsigned 64-bit number), cycle
   count and health (raw max ÷ design capacity). Watts refresh every 3 s only while the tab is open. Desktops
@@ -821,10 +833,39 @@ which gives the app a **stable identity across every version and update**.
     confirm by hand.
   - New Session builds a new terminal view; the old one's delegate is detached first, because its exit report
     can arrive after the new shell starts.
+  - **Pasted text was invisible until run (fixed 2026-12-05):** zsh highlights pasted text in reverse video
+    (`ESC[7m` … `ESC[27m`); SwiftTerm draws that by inverting the default colors, and with the terminal's clear
+    background the text turned dark and its highlight stayed transparent. `TerminalInverseRewriter` (in
+    `NotchTerminalView.dataReceived`) turns those two sequences into a gray background highlight, carrying a
+    sequence split across reads.
 - **Camera light after leaving Mirror:** the camera used to stop only when the Mirror view was removed (after
   the tab-switch fade) and the stop then queued behind any start in progress. Now the panel controller turns it
   off the moment Mirror stops being the visible tab (tab switch or collapse) and cancels a pending start.
 - Tab strip now scrolls sideways when the enabled modules don't fit (14 modules).
+
+### Staying on screen through Space switches (2026-12-05)
+- macOS hides every all-Spaces window (`canJoinAllSpaces`) while a Space switch / Mission Control animates and
+  shows it again ~1 s later; no public setting avoids it. `NotchWindowSpace` puts the panels into a window-server
+  space of their own (`CGSSpaceCreate`, level `Int32.max`, `CGSShowSpaces`, `CGSAddWindowsToSpaces`), the approach
+  other notch apps use. **Private API:** every function is looked up with `dlsym` (missing → nothing changes) and
+  Settings → General → Displays → *Keep the notch on screen while switching Spaces* (default on,
+  `notchdeck.keepsNotchDuringSpaceSwitch`) turns it off. Measured with off-screen windows: at `Int32.max` (and 0)
+  windows still stack by window level (drag image 500 and tooltips 200 above the notch, menus as before); levels
+  1–100 put the space above everything, so those aren't used. After the focus hand-back (order out / in) the
+  panel is re-added to the space. Persistence through a real swipe is confirmed only by the user.
+
+### Notch position (2026-12-05)
+- Settings → General → Displays → *Notch position*: Left / Camera notch / Right / Custom + slider
+  (`notchdeck.notchPosition`, 0…1, 0.5 = the camera notch; the slider snaps to the middle). Off the camera notch it's
+  a menu-bar pill (`kind = .fallbackPill`, menu-bar height, `NotchPlacement.edgeMargin` 8 pt from the edge) that
+  may cover menu items; closed, clicks pass through it. Expanded, it's centered on `expandedCenterX` (the pill,
+  clamped so the notch stays whole on screen); the collapsed silhouette is drawn at `collapsedOffsetX` and slides
+  into place when opening. The panel frame is centered on `expandedCenterX`.
+
+### Appearance of controls (2026-12-05)
+- The notch window is forced to **Dark Aqua** (and SwiftUI `colorScheme .dark`). AppKit-drawn controls (menus'
+  labels like the audio-output icon and the chat's model name, text fields) ignore SwiftUI colors and used the
+  system appearance: black on black in Light mode.
 
 ### Stickies (2026-11-28)
 - Notes in `Application Support/NotchDeck/stickies.json` (Codable `StickyNote`: text, color, dates). Typing saves
@@ -836,6 +877,11 @@ which gives the app a **stable identity across every version and update**.
   the gesture ends (rubber band at the ends; momentum ignored); a mouse wheel moves one note per click. While
   typing, vertical scrolling over the middle note scrolls its text instead.
 - Editing a sticky doesn't hold the notch open (unlike a chat draft): it's already saved.
+- **2026-12-05:** each trackpad gesture locks to one direction: sideways moves between notes, up / down scrolls a
+  long note's text (the middle note's editor; scroll bars show when it overflows). A mouse wheel scrolls text;
+  Shift-wheel (or a tilt wheel) moves notes. **Edit keys:** NotchDeck has no Edit menu while the notch has
+  focus, so ⌘X / ⌘C / ⌘V / ⌘A / ⌘Z / ⌘⇧Z (and ⌥⇧⌘V plain paste) are handled by `NotchPanel.performKeyEquivalent`
+  for whatever text view has focus (Stickies, To-Dos, AI Chat); paste in Stickies was unreliable before.
 - "+" makes the notch key and focuses the new note (the panel normally takes focus only on a text-field click).
 
 ### Performance and the glass / black notch (fixed 2026-11-26)
@@ -907,6 +953,15 @@ which gives the app a **stable identity across every version and update**.
 - Under the full parallel test run the main thread is busy, and the 200 ms collapse can take ~0.6 s; tests
   wait for the state (up to 3 s) instead of sleeping a fixed time.
 - Known flaky (pre-existing): `requestIsWithdrawnWhenClaudeCodeHangsUp` failed once under load.
+- **Fixed-size window (2026-12-05).** Switching tabs made the notch twitch up and down: the window was resized
+  for each layout (grow at once, shrink 0.5 s later) and AppKit showed the old content for a frame at the new
+  size; the delayed shrink also landed at the end of the collapse after answering a card (the "laggy" collapse).
+  The panel now always has the tall layout's frame (`tallPanelFrame`) and never resizes; instead
+  `updateMouseAcceptance` sets `ignoresMouseEvents` from the pointer position on every move / state / tab change,
+  so only the drawn notch takes clicks (collapsed: nothing; peek: the peek shape; expanded: the shape, or
+  everything while a dropdown is open; a file drag: the whole window). Fitted tabs start from the standard height
+  until measured (they used to start tall, so the notch went up, then down). The last card's answer starts the
+  collapse before the card is removed.
 - **Dropdowns (2026-11-28):** SwiftUI `Menu`s are NSMenus whose items hang below the notch; moving onto them
   counted as leaving and closed it. `NSMenu.didBegin/EndTrackingNotification` now set `isMenuOpen` (no pointer-exit
   or click-out collapse while open) and, after it closes with the pointer outside, `holdsUntilPointerReturns`
@@ -1087,6 +1142,18 @@ lyrics sync, visualizer accent, usage settings layout.
 ---
 
 ## 9. Log
+
+- **2026-12-05 (later) — no gap during Space switches.** User: the notch disappears for ~1 s on a swipe / Mission
+  Control. That's macOS hiding all-Spaces windows during the animation; added `NotchWindowSpace` (private CGS space,
+  runtime-checked, setting to turn off). Verified window stacking stays the same with an off-screen experiment.
+  290 tests.
+
+- **2026-12-05 — polish round.** User report: tab switches made the notch twitch (window resizes → fixed-size
+  window with pointer-based click-through); Space swipes closed the notch a second late (now it stays open when
+  the pointer is on it); unreadable menu / text-field text in Light mode (dark appearance); AirPods listed three
+  times and lingering (merge + prune); terminal paste invisible (reverse-video rewrite); IDE context shown as a
+  prompt (stripped); Stickies paste + scroll direction; new *Notch position* setting; card collapse made smoother
+  (no resize, collapse starts first). Checked off-screen renders of the moved notch. 288 tests.
 
 - **2026-11-28 (evening) — live usage + smooth collapse.** User's /usage: session 12%, week 79%. Built the opt-in
   live reader (Claude Code's keychain sign-in → `/api/oauth/usage`, approved by the user) and turned it on for

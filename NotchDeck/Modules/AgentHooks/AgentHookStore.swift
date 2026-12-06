@@ -479,6 +479,9 @@ final class AgentHookStore {
 
     private func finish(_ approval: PendingApproval, _ decision: Decision) {
         guard let index = pending.firstIndex(where: { $0.id == approval.id }) else { return }
+        // The last request: start closing the notch first, so the collapse animation begins before the
+        // card's content changes underneath it.
+        if pending.count == 1 { onQueueEmptied() }
         pending.remove(at: index)
         approval.transcriptWatcher?.cancel()
         approval.transcriptWatcher = nil
@@ -516,7 +519,6 @@ final class AgentHookStore {
         case .handedBack, .withdrawn, .answeredElsewhere: "arrow.uturn.left.circle"
         }
         log("\(verb): \(approval.agent.displayName) · \(approval.preview.title.lowercased()) · \(approval.projectName)", symbol: symbol)
-        if pending.isEmpty { onQueueEmptied() }
     }
 
     // MARK: Completion

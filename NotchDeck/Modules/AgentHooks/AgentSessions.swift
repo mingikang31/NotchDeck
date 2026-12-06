@@ -236,6 +236,75 @@ private extension String {
     nonisolated var nilIfEmpty: String? { isEmpty ? nil : self }
 }
 
+// MARK: - Prompt text
+
+/// What you actually typed, without the context Claude Code and its IDE extensions add to a prompt:
+/// `<ide_opened_file>…</ide_opened_file>`, `<ide_selection>`, `<browser_instruction>`, `<system-reminder>`,
+/// command output and similar blocks. Pasted content keeps its text (only its wrapper tag goes).
+nonisolated enum AgentPromptText {
+    /// Tags whose whole block is context, not something you typed.
+    static let contextTags: Set<String> = [
+        "ide_opened_file", "ide_selection", "ide_diagnostics", "browser_instruction", "system-reminder",
+        "local-command-stdout", "local-command-stderr", "local-command-caveat", "command-message",
+        "user-prompt-submit-hook", "environment_context", "user_instructions", "session-start-hook",
+    ]
+    /// Tags that wrap something you did type or paste: the tags go, the text stays.
+    static let unwrapTags: Set<String> = ["pasted_content", "pasted-content"]
+
+    /// nil when nothing typed is left.
+    static func typed(_ raw: String) -> String? {
+        var text = raw
+        for tag in unwrapTags { text = unwrapping(tag, in: text) }
+        for tag in contextTags { text = removingBlocks(tag, from: text) }
+        // Any other IDE / editor context block (ide_*, *_instruction(s)).
+        for tag in tagNames(in: text) where tag.hasPrefix("ide_") || tag.hasSuffix("_instruction") || tag.hasSuffix("_instructions") {
+            text = removingBlocks(tag, from: text)
+        }
+        // Blocks still leading the text (task notifications, shell output…) are context too.
+        text = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        while text.hasPrefix("<"), let tag = tagNames(in: String(text.prefix(64))).first(where: { text.hasPrefix("<\($0)") }),
+              text.contains("</\(tag)>") {
+            let shorter = removingBlocks(tag, from: text).trimmingCharacters(in: .whitespacesAndNewlines)
+            guard shorter != text else { break }
+            text = shorter
+        }
+        return text.isEmpty ? nil : text
+    }
+
+    /// Removes every `<tag …>…</tag>` (attributes allowed; an unclosed one runs to the end).
+    private static func removingBlocks(_ tag: String, from text: String) -> String {
+        var result = text
+        while let open = result.range(of: "<\(tag)", options: []),
+              let openEnd = result[open.upperBound...].firstIndex(of: ">"),
+              result[open.upperBound..<openEnd].allSatisfy({ $0 == " " || $0 == "=" || $0 == "\"" || $0.isLetter || $0.isNumber || $0 == "_" || $0 == "-" }) {
+            let end = result.range(of: "</\(tag)>", range: openEnd..<result.endIndex)?.upperBound ?? result.endIndex
+            result.removeSubrange(open.lowerBound..<end)
+        }
+        return result
+    }
+
+    private static func unwrapping(_ tag: String, in text: String) -> String {
+        var result = text
+        while let open = result.range(of: "<\(tag)"), let openEnd = result[open.upperBound...].firstIndex(of: ">") {
+            result.removeSubrange(open.lowerBound...openEnd)
+        }
+        return result.replacingOccurrences(of: "</\(tag)>", with: "")
+    }
+
+    /// Opening tag names like `ide_opened_file` found in the text.
+    private static func tagNames(in text: String) -> Set<String> {
+        var names = Set<String>()
+        var index = text.startIndex
+        while let open = text[index...].firstIndex(of: "<") {
+            let nameStart = text.index(after: open)
+            let name = text[nameStart...].prefix { $0.isLowercase || $0.isNumber || $0 == "_" || $0 == "-" }
+            if !name.isEmpty { names.insert(String(name)) }
+            index = nameStart
+        }
+        return names
+    }
+}
+
 // MARK: - Transcripts
 
 /// What a transcript tail yields.
@@ -345,9 +414,9 @@ nonisolated enum AgentTranscript {
             entries.append(AgentEntry(id: id, kind: .prompt(args.isEmpty ? name : "\(name) \(args)")))
             return
         }
-        // Hook / system context, command output and caveats aren't something you typed.
-        if text.hasPrefix("<") || text.hasPrefix("Caveat:") { return }
-        entries.append(AgentEntry(id: id, kind: .prompt(text)))
+        // Hook / IDE / system context, command output and caveats aren't something you typed.
+        guard !text.hasPrefix("Caveat:"), let typed = AgentPromptText.typed(text) else { return }
+        entries.append(AgentEntry(id: id, kind: .prompt(typed)))
     }
 
     private static func appendThinking(_ text: String?, id: String, to entries: inout [AgentEntry]) {
@@ -519,7 +588,9 @@ final class AgentSessionStore {
         case "SessionStart":
             if !session.isWorking { session.phase = .ready }
         case "UserPromptSubmit":
-            let prompt = (json["prompt"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            // VS Code's extension sends its context (open file, selection, browser instructions) inside
+            // the prompt; only what you typed is shown.
+            let prompt = AgentPromptText.typed(json["prompt"] as? String ?? "") ?? ""
             session.phase = .thinking
             session.activeTool = nil
             if !prompt.isEmpty {

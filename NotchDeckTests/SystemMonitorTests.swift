@@ -131,7 +131,7 @@ struct SystemMonitorSettingsAndLayoutTests {
     }
 
     @Test func systemTabUsesFittedLayoutOnceMeasured() {
-        #expect(ExpandedLayout.forModule(.systemMonitor, hasPendingApproval: false) == .tall) // before measuring
+        #expect(ExpandedLayout.forModule(.systemMonitor, hasPendingApproval: false) == .standard) // before measuring: grows once
         #expect(ExpandedLayout.forModule(.systemMonitor, hasPendingApproval: false, fittedHeight: 290) == .fitted(290))
         #expect(ExpandedLayout.forModule(.aiChat, hasPendingApproval: false, fittedHeight: 290) == .tall)
         #expect(ExpandedLayout.forModule(.media, hasPendingApproval: false) == .standard)

@@ -11,6 +11,8 @@ final class NotchWindowController {
     private var menuObservers: [NSObjectProtocol] = []
     private let dragMonitor = DragSessionMonitor()
     private let workspaceMonitor = WorkspaceTransitionMonitor()
+    /// Keeps the panels on screen through Space switches (nil when off or unavailable).
+    private var windowSpace: NotchWindowSpace?
     private let logger = Logger(subsystem: "com.notchdeck.NotchDeck", category: "Windowing")
 
     private var settings: SettingsStore { services.settings }
@@ -20,6 +22,7 @@ final class NotchWindowController {
     }
 
     func start() {
+        applyWindowSpaceSetting()
         rebuildPanels()
         installEventMonitors()
         dragMonitor.onDragMoved = { [weak self] point in
@@ -59,9 +62,12 @@ final class NotchWindowController {
             })
         }
         observeContinuously({ [weak self] in
-            "\(self?.settings.displayPolicy.rawValue ?? "")|\(self?.settings.sizePreset.rawValue ?? "")"
+            "\(self?.settings.displayPolicy.rawValue ?? "")|\(self?.settings.sizePreset.rawValue ?? "")|\(self?.settings.notchPosition ?? 0.5)"
         }) { [weak self] _ in
             self?.rebuildPanels()
+        }
+        observeContinuously({ [weak self] in self?.settings.keepsNotchDuringSpaceSwitch ?? false }) { [weak self] _ in
+            self?.applyWindowSpaceSetting()
         }
     }
 
@@ -75,6 +81,19 @@ final class NotchWindowController {
         if let screenObserver { NotificationCenter.default.removeObserver(screenObserver) }
         controllers.values.forEach { $0.close() }
         controllers.removeAll()
+        windowSpace?.invalidate()
+        windowSpace = nil
+    }
+
+    /// Creates or removes the always-shown window-server space and moves the panels in or out of it.
+    private func applyWindowSpaceSetting() {
+        if settings.keepsNotchDuringSpaceSwitch {
+            if windowSpace == nil { windowSpace = NotchWindowSpace() }
+            controllers.values.forEach { windowSpace?.add($0.panel) }
+        } else if let space = windowSpace {
+            space.invalidate()
+            windowSpace = nil
+        }
     }
 
     // MARK: Panels
@@ -86,6 +105,7 @@ final class NotchWindowController {
 
         for (id, controller) in controllers where !targetIDs.contains(id) {
             closedApprovalCard = closedApprovalCard || controller.holdsOpenForApproval
+            windowSpace?.remove(controller.panel)
             controller.close()
             controllers[id] = nil
         }
@@ -97,6 +117,11 @@ final class NotchWindowController {
             } else {
                 let controller = NotchPanelController(screen: screen, displayID: id, services: services)
                 controller.isMissionControlActive = workspaceMonitor.isMissionControlActive
+                windowSpace?.add(controller.panel)
+                controller.onReshown = { [weak self, weak controller] in
+                    guard let controller else { return }
+                    self?.windowSpace?.add(controller.panel, again: true)
+                }
                 controllers[id] = controller
                 logGeometry(for: screen)
             }
@@ -123,7 +148,7 @@ final class NotchWindowController {
     }
 
     private func logGeometry(for screen: NSScreen) {
-        let g = screen.notchGeometry(preset: settings.sizePreset)
+        let g = screen.notchGeometry(preset: settings.sizePreset, position: settings.notchPosition)
         let kind = g.kind == .hardwareNotch ? "hardware-notch" : "fallback-pill"
         logger.notice("""
             display=\(screen.localizedName, privacy: .public) kind=\(kind, privacy: .public) \

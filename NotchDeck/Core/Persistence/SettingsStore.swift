@@ -10,6 +10,8 @@ final class SettingsStore {
     enum Key {
         static let showsMenuBarIcon = "notchdeck.showsMenuBarIcon"
         static let displayPolicy = "notchdeck.displayPolicy"
+        static let notchPosition = "notchdeck.notchPosition"
+        static let keepsNotchDuringSpaceSwitch = "notchdeck.keepsNotchDuringSpaceSwitch"
         static let hoverDelay = "notchdeck.hoverDelayMilliseconds"
         static let hoverCloseDelay = "notchdeck.hoverCloseDelayMilliseconds"
         static let autoCollapse = "notchdeck.autoCollapse"
@@ -75,6 +77,19 @@ final class SettingsStore {
 
     var showsMenuBarIcon: Bool { didSet { defaults.set(showsMenuBarIcon, forKey: Key.showsMenuBarIcon) } }
     var displayPolicy: DisplayPolicy { didSet { defaults.set(displayPolicy.rawValue, forKey: Key.displayPolicy) } }
+    /// Keep the notch on screen during Space switches / Mission Control (private window-server API; see
+    /// `NotchWindowSpace`). On by default; macOS otherwise hides it for about a second.
+    var keepsNotchDuringSpaceSwitch: Bool {
+        didSet { defaults.set(keepsNotchDuringSpaceSwitch, forKey: Key.keepsNotchDuringSpaceSwitch) }
+    }
+    /// Where along the top the notch sits: 0 far left … 0.5 the camera notch (default) … 1 far right.
+    var notchPosition: Double {
+        didSet {
+            let clamped = min(max(notchPosition, 0), 1)
+            if clamped != notchPosition { notchPosition = clamped }
+            defaults.set(clamped, forKey: Key.notchPosition)
+        }
+    }
     /// Hover dwell before expanding (0–500 ms, default 150 ms).
     /// How long the pointer may be outside the open notch before it collapses (0–500 ms, default
     /// 200 ms). Only used when auto-collapse is "When the pointer leaves".
@@ -294,6 +309,8 @@ final class SettingsStore {
 
         showsMenuBarIcon = defaults.object(forKey: Key.showsMenuBarIcon) as? Bool ?? true
         displayPolicy = choice(Key.displayPolicy, DisplayPolicy.notchDisplay)
+        notchPosition = min(max(defaults.object(forKey: Key.notchPosition) as? Double ?? NotchPlacement.center, 0), 1)
+        keepsNotchDuringSpaceSwitch = defaults.object(forKey: Key.keepsNotchDuringSpaceSwitch) as? Bool ?? true
         hoverDelayMilliseconds = Self.clamp(defaults.object(forKey: Key.hoverDelay) as? Int ?? 150, to: Self.hoverDelayRange)
         hoverCloseDelayMilliseconds = Self.clamp(
             defaults.object(forKey: Key.hoverCloseDelay) as? Int ?? Self.defaultHoverCloseDelay, to: Self.hoverCloseDelayRange

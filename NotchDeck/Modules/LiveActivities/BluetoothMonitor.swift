@@ -21,11 +21,65 @@ nonisolated struct BluetoothDeviceInfo: Identifiable, Equatable, Sendable {
     var name: String
     var symbol: String
     var batteries: [Battery]
+    /// The Bluetooth entries merged into this one (AirPods appear as several, see `merged`).
+    var memberIDs: [String] = []
 
     /// The lowest earbud / device level, for the compact pill.
     var headlineBattery: Int? {
         let buds = batteries.filter { $0.label != "Case" }
         return (buds.isEmpty ? batteries : buds).map(\.percent).min()
+    }
+
+    // MARK: One row per physical device
+
+    /// AirPods (and Beats) show up in IOBluetooth as several connected entries at once: the audio link
+    /// under your name for them ("Mingi's AirPods Pro"), an entry under the model name that carries the
+    /// battery levels ("AirPods Pro"), and sometimes an unnamed Bluetooth LE companion. Unnamed entries
+    /// are skipped earlier; headphone entries that belong together are merged here into one row with
+    /// your name and the left / right levels. Other devices merge only when their names are identical.
+    static func merged(_ infos: [BluetoothDeviceInfo]) -> [BluetoothDeviceInfo] {
+        var groups: [[BluetoothDeviceInfo]] = []
+        for info in infos {
+            if let index = groups.firstIndex(where: { $0.contains { sameDevice($0, info) } }) {
+                groups[index].append(info)
+            } else {
+                groups.append([info])
+            }
+        }
+        return groups.map(combine).sorted { $0.name.localizedCaseInsensitiveCompare($1.name) == .orderedAscending }
+    }
+
+    static func sameDevice(_ a: BluetoothDeviceInfo, _ b: BluetoothDeviceInfo) -> Bool {
+        let x = normalized(a.name), y = normalized(b.name)
+        if x == y { return true }
+        guard a.isAudio, b.isAudio else { return false }
+        return x.contains(y) || y.contains(x) || isModelName(x) || isModelName(y)
+    }
+
+    private static func combine(_ group: [BluetoothDeviceInfo]) -> BluetoothDeviceInfo {
+        guard group.count > 1, let first = group.first else {
+            var single = group[0]
+            single.memberIDs = [single.id]
+            return single
+        }
+        // Your own name for it beats the model name; the entry with the most levels supplies them.
+        let named = group.filter { !isModelName(normalized($0.name)) }
+        let name = (named.isEmpty ? group : named).max { $0.name.count < $1.name.count }?.name ?? first.name
+        let batteries = group.max { $0.batteries.count < $1.batteries.count }?.batteries ?? []
+        let symbol = group.map(\.symbol).first { $0.hasPrefix("airpods") || $0.hasPrefix("beats") } ?? first.symbol
+        let ids = group.map(\.id).sorted()
+        return BluetoothDeviceInfo(id: ids.joined(separator: "+"), name: name, symbol: symbol, batteries: batteries, memberIDs: ids)
+    }
+
+    var isAudio: Bool { ["airpods", "airpodspro", "airpodsmax", "beats.headphones", "headphones"].contains(symbol) }
+
+    /// "AirPods", "AirPods Pro", "AirPods Max", "Beats Fit Pro"…: a model name, not one you gave it.
+    static func isModelName(_ normalizedName: String) -> Bool {
+        ["airpods", "beats", "powerbeats"].contains { normalizedName.hasPrefix($0) }
+    }
+
+    private static func normalized(_ name: String) -> String {
+        name.lowercased().replacingOccurrences(of: "\u{2019}", with: "'").trimmingCharacters(in: .whitespaces)
     }
 
     /// SF Symbol for a device, from its name and Bluetooth class.
@@ -65,6 +119,8 @@ final class BluetoothMonitor: NSObject {
     private var connected: [String: IOBluetoothDevice] = [:]
     /// Devices already connected at start are listed but don't toast.
     private var quietUntil = Date.distantPast
+    /// When each device last got a "connected" toast (by row name).
+    private var announced: [String: Date] = [:]
     private var refreshTask: Task<Void, Never>?
 
     func start() {
@@ -97,12 +153,23 @@ final class BluetoothMonitor: NSObject {
         onDevicesChanged?([])
     }
 
+    /// One row per physical device that's still connected (unnamed LE entries left out).
     var devices: [BluetoothDeviceInfo] {
-        connected.values.map(Self.info(for:)).sorted { $0.name.localizedCaseInsensitiveCompare($1.name) == .orderedAscending }
+        BluetoothDeviceInfo.merged(connected.values.filter { $0.isConnected() }.compactMap(Self.info(for:)))
     }
 
     func publish() {
+        pruneDisconnected()
         onDevicesChanged?(devices)
+    }
+
+    /// Some of a device's entries never get a disconnect notification (AirPods' companion entries kept
+    /// showing after the AirPods were put away), so every update re-checks what's actually connected.
+    private func pruneDisconnected() {
+        for (key, device) in connected where !device.isConnected() {
+            disconnectNotifications.removeValue(forKey: key)?.unregister()
+            connected.removeValue(forKey: key)
+        }
     }
 
     // IOBluetooth posts these from a CoreBluetooth background queue, not the main thread. They must be
@@ -129,16 +196,21 @@ final class BluetoothMonitor: NSObject {
     }
 
     private func handleConnected(_ device: IOBluetoothDevice) {
-        let isNew = connected[Self.key(device)] == nil
+        let key = Self.key(device)
+        let isNew = connected[key] == nil
         track(device)
         publish()
         guard isNew, Date() >= quietUntil else { return }
-        // AirPods report their levels a moment after connecting.
+        // AirPods report their levels a moment after connecting (and their other entries connect too).
         Task { [weak self] in
             try? await Task.sleep(for: .milliseconds(1500))
-            guard let self, self.connected[Self.key(device)] != nil else { return }
-            self.onConnect?(Self.info(for: device))
+            guard let self, self.connected[key] != nil else { return }
             self.publish()
+            // One toast per physical device, even though AirPods connect as several entries.
+            guard let row = self.devices.first(where: { $0.memberIDs.contains(key) }) else { return }
+            if let last = self.announced[row.name], Date().timeIntervalSince(last) < 30 { return }
+            self.announced[row.name] = Date()
+            self.onConnect?(row)
         }
     }
 
@@ -147,6 +219,11 @@ final class BluetoothMonitor: NSObject {
         disconnectNotifications.removeValue(forKey: key)?.unregister()
         connected.removeValue(forKey: key)
         publish()
+        // The device's other entries may drop a moment later without telling us.
+        Task { [weak self] in
+            try? await Task.sleep(for: .seconds(2))
+            self?.publish()
+        }
     }
 
     private func track(_ device: IOBluetoothDevice) {
@@ -163,8 +240,9 @@ final class BluetoothMonitor: NSObject {
         device.addressString ?? device.name ?? "\(ObjectIdentifier(device).hashValue)"
     }
 
-    private static func info(for device: IOBluetoothDevice) -> BluetoothDeviceInfo {
-        let name = device.name ?? "Bluetooth device"
+    /// nil for unnamed entries (a device's Bluetooth LE companion, shown before as "Bluetooth device").
+    private static func info(for device: IOBluetoothDevice) -> BluetoothDeviceInfo? {
+        guard let name = device.name?.trimmingCharacters(in: .whitespaces), !name.isEmpty else { return nil }
         var batteries = audioBatteries(of: device)
         if batteries.isEmpty, let level = hidBatteryLevel(address: device.addressString, name: name) {
             batteries = [.init(label: "", percent: level)]
