@@ -15,7 +15,7 @@ set -euo pipefail
 # $NAME as part of the variable name.
 cd "$(dirname "$0")/.."
 
-TRIAL_DAYS=90
+TRIAL_DAYS=300
 while [ $# -gt 0 ]; do
   case "$1" in
     --trial-days)
