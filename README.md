@@ -244,10 +244,10 @@ xcodebuild -project NotchDeck.xcodeproj -scheme NotchDeck -derivedDataPath build
 - Useful launch flags (pass after `--args` with `open`, or in the Xcode scheme): `-notchdeck.debug.startExpanded YES`
   opens the notch at launch; `-notchdeck.debug.showsGeometryOutline YES` outlines the detected notch.
 - Logs: `log show --last 5m --predicate 'subsystem == "com.notchdeck.NotchDeck"'`.
+- The app icon is drawn in code: edit `Scripts/make-app-icon.swift`, run `swift Scripts/make-app-icon.swift`, and
+  rebuild. It writes every size into `NotchDeck/Assets.xcassets/AppIcon.appiconset`.
 - The license server (a Cloudflare Worker with a local dev server) is in
   [`Server/license-proxy`](Server/license-proxy/README.md). Secrets go in a git-ignored `.env`; see `.env.example`.
-- [`THINGS_TO_CONSIDER.md`](THINGS_TO_CONSIDER.md) is the project's detailed notebook: how each part works,
-  design decisions and known issues.
 
 ---
 
@@ -266,7 +266,7 @@ NotchDeck/
 NotchDeckTests/        unit tests
 Config/                build settings, Info.plist, entitlements
 Server/license-proxy/  license server (Cloudflare Worker)
-Scripts/               install-local.sh, package-for-testers.sh, license-keygen.swift
+Scripts/               install-local.sh, package-for-testers.sh, make-app-icon.swift, license-keygen.swift
 ```
 
 ---
