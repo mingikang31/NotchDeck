@@ -8,7 +8,8 @@ struct StickiesModuleView: View {
     let tokens: ThemeTokens
 
     @Environment(StickiesStore.self) private var stickies
-    @FocusState private var focusedNote: StickyNote.ID?
+    /// The note being typed in (its text view is first responder), nil when none.
+    @State private var focusedNote: StickyNote.ID?
     /// Live trackpad offset while scrolling (points); settles to the nearest note when the fingers lift.
     @State private var dragOffset: CGFloat = 0
     @State private var carouselFrame: CGRect = .zero
@@ -269,7 +270,7 @@ struct StickiesModuleView: View {
 private struct StickyCard: View {
     let note: StickyNote
     let isCurrent: Bool
-    var focus: FocusState<StickyNote.ID?>.Binding
+    @Binding var focus: StickyNote.ID?
     @Binding var text: String
 
     var body: some View {
@@ -277,11 +278,7 @@ private struct StickyCard: View {
             note.color.band.frame(height: 12)
             Group {
                 if isCurrent {
-                    TextEditor(text: $text)
-                        .font(.system(size: 13, design: .rounded))
-                        .scrollContentBackground(.hidden)
-                        .scrollIndicators(.automatic)
-                        .focused(focus, equals: note.id)
+                    StickyTextView(text: $text, focus: $focus, noteID: note.id)
                         .padding(.horizontal, 6)
                         .padding(.top, 4)
                         .overlay(alignment: .topLeading) {
@@ -319,5 +316,105 @@ private struct StickyCard: View {
         .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
         .shadow(color: .black.opacity(isCurrent ? 0.35 : 0.2), radius: isCurrent ? 8 : 4, y: 3)
         .accessibilityLabel(note.title)
+    }
+}
+
+/// The middle note's editor: a plain AppKit text view instead of SwiftUI's `TextEditor`, which on macOS
+/// lost the caret when its text came back from the store (typing in the middle of a note landed at the
+/// bottom, Return jumped to the end) and scrolled to the caret late while typing past the bottom.
+/// Here the text is only replaced when it really changed from outside (never while you type), the caret
+/// stays where you put it, and every edit scrolls the caret into view.
+private struct StickyTextView: NSViewRepresentable {
+    @Binding var text: String
+    @Binding var focus: StickyNote.ID?
+    let noteID: StickyNote.ID
+
+    func makeCoordinator() -> Coordinator { Coordinator(self) }
+
+    func makeNSView(context: Context) -> NSScrollView {
+        let scrollView = NSTextView.scrollableTextView()
+        scrollView.drawsBackground = false
+        scrollView.borderType = .noBorder
+        scrollView.hasVerticalScroller = true
+        scrollView.autohidesScrollers = true
+        scrollView.hasHorizontalScroller = false
+        guard let textView = scrollView.documentView as? NSTextView else { return scrollView }
+        textView.delegate = context.coordinator
+        textView.isRichText = false
+        textView.importsGraphics = false
+        textView.allowsUndo = true
+        textView.drawsBackground = false
+        textView.isAutomaticQuoteSubstitutionEnabled = false
+        textView.isAutomaticDashSubstitutionEnabled = false
+        let base = NSFont.systemFont(ofSize: 13)
+        textView.font = base.fontDescriptor.withDesign(.rounded).flatMap { NSFont(descriptor: $0, size: 13) } ?? base
+        textView.textColor = NSColor.black.withAlphaComponent(0.85)
+        textView.insertionPointColor = .black
+        textView.textContainerInset = NSSize(width: 0, height: 2)
+        textView.textContainer?.lineFragmentPadding = 5
+        textView.string = text
+        return scrollView
+    }
+
+    func updateNSView(_ scrollView: NSScrollView, context: Context) {
+        context.coordinator.parent = self
+        guard let textView = scrollView.documentView as? NSTextView else { return }
+        // Only a change from outside (another note, undo-delete…) replaces the text; the caret is kept.
+        if textView.string != text, !context.coordinator.isEditing {
+            let selection = textView.selectedRange()
+            context.coordinator.isApplyingOutsideChange = true
+            textView.string = text
+            let length = (text as NSString).length
+            textView.setSelectedRange(NSRange(location: min(selection.location, length), length: 0))
+            context.coordinator.isApplyingOutsideChange = false
+        }
+        // Focus requests from the carousel ("+" focuses the new note; swiping away ends typing).
+        let isFirstResponder = textView.window?.firstResponder === textView
+        if focus == noteID, !isFirstResponder, let window = textView.window {
+            DispatchQueue.main.async { window.makeFirstResponder(textView) }
+        } else if focus != noteID, isFirstResponder, let window = textView.window {
+            DispatchQueue.main.async { window.makeFirstResponder(nil) }
+        }
+    }
+
+    final class Coordinator: NSObject, NSTextViewDelegate {
+        var parent: StickyTextView
+        /// True while a change is coming from the text view itself.
+        var isEditing = false
+        /// True while SwiftUI is replacing the text (no state changes from the callbacks then).
+        var isApplyingOutsideChange = false
+
+        init(_ parent: StickyTextView) { self.parent = parent }
+
+        func textDidBeginEditing(_ notification: Notification) {
+            if parent.focus != parent.noteID { parent.focus = parent.noteID }
+        }
+
+        func textDidEndEditing(_ notification: Notification) {
+            if parent.focus == parent.noteID { parent.focus = nil }
+        }
+
+        func textDidChange(_ notification: Notification) {
+            guard let textView = notification.object as? NSTextView else { return }
+            isEditing = true
+            parent.text = textView.string
+            isEditing = false
+            scrollCaretIntoView(textView)
+        }
+
+        func textViewDidChangeSelection(_ notification: Notification) {
+            guard !isApplyingOutsideChange, let textView = notification.object as? NSTextView else { return }
+            // Clicking into the note counts as typing in it.
+            if textView.window?.firstResponder === textView, parent.focus != parent.noteID { parent.focus = parent.noteID }
+            scrollCaretIntoView(textView)
+        }
+
+        /// Lays out up to the caret first, so the scroll lands on the new line right away.
+        private func scrollCaretIntoView(_ textView: NSTextView) {
+            if let layoutManager = textView.layoutManager, let container = textView.textContainer {
+                layoutManager.ensureLayout(for: container)
+            }
+            textView.scrollRangeToVisible(textView.selectedRange())
+        }
     }
 }
