@@ -282,7 +282,7 @@ final class SettingsStore {
         didSet { defaults.set(try? JSONEncoder().encode(usagePreferences), forKey: Key.usagePreferences) }
     }
     /// Live Claude plan usage from Anthropic's usage endpoint with Claude Code's sign-in (keychain).
-    /// Off by default: macOS asks once whether NotchDeck may read that keychain item.
+    /// Off by default: it uses another app's sign-in, so the user turns it on.
     var claudeLiveUsageEnabled: Bool { didSet { defaults.set(claudeLiveUsageEnabled, forKey: Key.claudeLiveUsage) } }
     var customModelPrices: [ModelPrice] {
         didSet { defaults.set(try? JSONEncoder().encode(customModelPrices), forKey: Key.customModelPrices) }

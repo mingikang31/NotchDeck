@@ -201,6 +201,15 @@ struct ClaudeLiveUsageTests {
         #expect(plan.windows.first?.resetsAt == ClaudePlanStatus.parseResetDate("2026-11-29T08:50:00+00:00"))
     }
 
+    @Test func keychainToolResultsAreUnderstood() throws {
+        let item = Data((#"{"claudeAiOauth":{"accessToken":"tok"}}"# + "\n").utf8)
+        #expect(try ClaudeUsageAPI.credentials(toolStatus: 0, output: item).accessToken == "tok")
+        #expect(throws: ClaudeUsageAPI.Failure.unreadableCredentials) { try ClaudeUsageAPI.credentials(toolStatus: 0, output: Data()) }
+        #expect(throws: ClaudeUsageAPI.Failure.notSignedIn) { try ClaudeUsageAPI.credentials(toolStatus: 44, output: Data()) }
+        #expect(throws: ClaudeUsageAPI.Failure.keychainDenied) { try ClaudeUsageAPI.credentials(toolStatus: 128, output: Data()) }
+        #expect(throws: ClaudeUsageAPI.Failure.keychain(1)) { try ClaudeUsageAPI.credentials(toolStatus: 1, output: Data()) }
+    }
+
     @Test func requestLooksLikeClaudeCodes() {
         let request = ClaudeUsageAPI.request(with: .init(accessToken: "tok", expiresAt: nil))
         #expect(request.url?.absoluteString == "https://api.anthropic.com/api/oauth/usage")

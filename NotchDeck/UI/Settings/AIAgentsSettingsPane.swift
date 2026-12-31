@@ -461,8 +461,8 @@ private struct UsageDisplaySection: View {
                     Text("Live plan usage from your Claude sign-in")
                     Text("""
                     Asks Anthropic for your 5-hour and weekly usage (what /usage shows) when you click the Usage tab, at most once a minute. \
-                    Works in Claude Code's VS Code extension too. It uses the sign-in Claude Code keeps in your keychain, so macOS asks once \
-                    whether NotchDeck may read “Claude Code-credentials” (choose Always Allow). Read-only and kept in memory: never saved, never renewed.
+                    Works in Claude Code's VS Code extension too. It uses the sign-in Claude Code keeps in your keychain \
+                    (“Claude Code-credentials”), read only while this is on. Read-only and kept in memory: never saved, never renewed.
                     """)
                         .font(.callout)
                         .foregroundStyle(.secondary)

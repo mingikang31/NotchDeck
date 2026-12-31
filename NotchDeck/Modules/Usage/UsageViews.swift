@@ -217,7 +217,7 @@ private struct LiveUsageControls: View {
                     usage.claudeLiveUsageToggled()
                 }
                 .controlSize(.small)
-                Text("Uses Claude Code's sign-in (macOS asks once for keychain access)")
+                Text("Uses the sign-in Claude Code keeps in your keychain (read-only)")
                     .font(.system(size: 9))
                     .foregroundStyle(tokens.secondaryText)
             }

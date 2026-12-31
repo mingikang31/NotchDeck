@@ -9,8 +9,8 @@ import Security
 /// in the terminal, and the copy Claude Code saves in `~/.claude.json` is refreshed only when `/usage`
 /// is opened or a limit is hit.
 ///
-/// Opt-in (Settings → AI & Agents → Usage), because macOS asks once (per build) whether NotchDeck may
-/// read that keychain item. The token is used read-only and kept in memory only: never written
+/// Opt-in (Settings → AI & Agents → Usage), because it uses another app's sign-in (macOS doesn't
+/// ask: see `readCredentials`). The token is used read-only and kept in memory only: never written
 /// anywhere, never logged, never refreshed by NotchDeck (refreshing would rotate it and sign Claude
 /// Code out). When it has expired, Claude Code renews it the next time it runs.
 nonisolated enum ClaudeUsageAPI {
@@ -39,7 +39,7 @@ nonisolated enum ClaudeUsageAPI {
         var errorDescription: String? {
             switch self {
             case .notSignedIn: "Claude Code isn't signed in on this Mac (no “Claude Code-credentials” in the login keychain)."
-            case .keychainDenied: "Keychain access was denied. Turn this off and on again to be asked again."
+            case .keychainDenied: "macOS didn't allow reading Claude Code's sign-in. Check that your login keychain is unlocked, then try again."
             case .keychain(let status): "Couldn't read Claude Code's sign-in from the keychain (error \(status))."
             case .unreadableCredentials: "Claude Code's keychain item isn't in the expected format."
             case .expired: "Claude Code's sign-in has expired; it renews it the next time you use Claude Code."
@@ -62,26 +62,38 @@ nonisolated enum ClaudeUsageAPI {
         return Credentials(accessToken: token, expiresAt: expires)
     }
 
-    /// Reads the keychain item. Blocks while macOS shows its "allow access" prompt: call off the main thread.
+    /// Reads the keychain item with Apple's `security` tool, the way Claude Code itself stores and reads it.
+    ///
+    /// Not `SecItemCopyMatching`: Claude Code rewrites the item whenever it renews its sign-in, and that drops
+    /// other apps from the item's partition list, so macOS asked for access again and again even after
+    /// "Always Allow". The `security` tool stays allowed. Blocks briefly: call off the main thread.
     static func readCredentials() throws -> Credentials {
-        let query: [String: Any] = [
-            kSecClass as String: kSecClassGenericPassword,
-            kSecAttrService as String: keychainService,
-            kSecReturnData as String: true,
-            kSecMatchLimit as String: kSecMatchLimitOne,
-        ]
-        var result: CFTypeRef?
-        let status = SecItemCopyMatching(query as CFDictionary, &result)
-        switch status {
-        case errSecSuccess:
-            guard let data = result as? Data, let credentials = parseCredentials(data) else { throw Failure.unreadableCredentials }
+        let process = Process()
+        process.executableURL = URL(fileURLWithPath: "/usr/bin/security")
+        process.arguments = ["find-generic-password", "-s", keychainService, "-w"]
+        let output = Pipe()
+        process.standardOutput = output
+        process.standardError = FileHandle.nullDevice
+        process.standardInput = FileHandle.nullDevice
+        do { try process.run() } catch { throw Failure.keychain(errSecNotAvailable) }
+        let data = output.fileHandleForReading.readDataToEndOfFile()
+        process.waitUntilExit()
+        return try credentials(toolStatus: process.terminationStatus, output: data)
+    }
+
+    /// The tool's exit status is the low byte of the keychain error.
+    static func credentials(toolStatus: Int32, output: Data) throws -> Credentials {
+        func exitCode(_ status: OSStatus) -> Int32 { status & 0xFF }
+        switch toolStatus {
+        case 0:
+            guard let credentials = parseCredentials(output) else { throw Failure.unreadableCredentials }
             return credentials
-        case errSecItemNotFound:
+        case exitCode(errSecItemNotFound):
             throw Failure.notSignedIn
-        case errSecUserCanceled, errSecAuthFailed, errSecInteractionNotAllowed:
+        case exitCode(errSecUserCanceled), exitCode(errSecAuthFailed), exitCode(errSecInteractionNotAllowed):
             throw Failure.keychainDenied
         default:
-            throw Failure.keychain(status)
+            throw Failure.keychain(toolStatus)
         }
     }
 

@@ -139,7 +139,7 @@ license server isn't live yet.
 |---|---|
 | **AI Chat** | Settings → AI & Agents → API Keys: add a Claude (Anthropic), Gemini or custom endpoint key. |
 | **Claude Code / Codex approvals** | Settings → AI & Agents → **Install Claude Code Hook** and / or **Install Codex Hook**. For Codex, run `/hooks` in Codex once and trust the NotchDeck hooks. Takes effect in new agent sessions. |
-| **Live Claude plan limits** | Settings → AI & Agents → Usage: turn on *Live plan usage from your Claude sign-in* (macOS asks once whether NotchDeck may read Claude Code's sign-in from your keychain). |
+| **Live Claude plan limits** | Settings → AI & Agents → Usage: turn on *Live plan usage from your Claude sign-in* (reads the sign-in Claude Code keeps in your keychain; read-only, never saved). |
 | **Calendar** | Open the Calendar tab → *Connect Calendar*. Pick which calendars show in Settings → Modules. |
 | **Media** | Allow NotchDeck to control Music / Spotify when macOS asks. |
 | **Clipboard history** | System Settings → Privacy & Security → **Paste from Other Apps** → allow NotchDeck. |
